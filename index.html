@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Pine Pocket</title>
+<meta name="claude:search" content="Phone app for keeping an unlimited library of Pine scripts, editing them and running them on a candlestick chart. Has a chart, a script library and a code editor on three tabs, in a dark or light trading-terminal look. Also known as a personal charting app, Pine script runner or trading chart.">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+<meta name="theme-color" content="#111315">
+<link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icon.svg">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#111315);--ink:light-dark(#15181b,#e9ebed);--soft:light-dark(#5b646c,#9aa3ab);--rise:light-dark(#0c8a72,#1fb497);--fall:light-dark(#cf3148,#ef5a6f);--card:light-dark(#f1f3f4,#1b1e21);--line:light-dark(#dfe3e6,#2a2e32);--act:light-dark(#1240e0,#7d9bff);--on:light-dark(#fff,#0b1020)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}[hidden]{display:none!important}
+html,body{height:100%}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,-apple-system,Roboto,sans-serif;display:flex;flex-direction:column;overflow:hidden;overscroll-behavior:none;padding:env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left)}
+button,input,select,textarea{font:inherit;color:inherit}button{min-height:44px;border:0;border-radius:8px;background:var(--card);padding:0 14px;cursor:pointer;touch-action:manipulation}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--act);outline-offset:1px}
+button.go{background:var(--act);color:var(--on);font-weight:600}button.bare{background:none}button.bad{color:var(--fall)}
+input,select{width:100%;min-height:44px;font-size:16px;border:1px solid var(--line);border-radius:8px;background:var(--bg);padding:0 12px}
+input[type=checkbox]{width:24px;min-height:24px;accent-color:var(--act)}input[type=color]{padding:4px}
+main{flex:1;min-height:0;position:relative}main>section{position:absolute;inset:0;display:flex;flex-direction:column}
+.row{display:flex;gap:8px;align-items:center}.row button{flex:none}.up{color:var(--rise)}.dn{color:var(--fall)}small,.s{color:var(--soft);font-size:13px}
+nav{display:grid;grid-template-columns:repeat(3,1fr);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}nav button{background:none;border-radius:0;min-height:54px;display:grid;place-content:center;justify-items:center;font-size:13px;color:var(--soft);gap:2px}nav button[aria-selected=true]{color:var(--act);font-weight:600}nav svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+#top{padding:6px 12px 2px;justify-content:space-between}#sym{background:none;padding:0;font-size:20px;font-weight:700}#px{text-align:right;font-variant-numeric:tabular-nums;font-weight:600;line-height:1.2}#px small{display:block;font-weight:400}
+#tfs{display:flex;gap:2px;overflow-x:auto;padding:0 8px;scrollbar-width:none;flex:none}#tfs button{flex:none;background:none;min-width:44px;padding:0 9px;color:var(--soft)}#tfs button[aria-pressed=true]{color:var(--act);font-weight:700;box-shadow:inset 0 -2px var(--act);border-radius:0}
+#note{margin:0;padding:7px 12px;font-size:13px;background:var(--card)}
+#wrap{flex:1;min-height:0;position:relative;overflow:hidden}#chart{position:absolute;inset:0}
+.leg{position:absolute;left:6px;z-index:3;display:grid;justify-items:start;gap:2px;pointer-events:none;max-width:78%}.leg button{pointer-events:auto;min-height:30px;padding:0 8px;font-size:13px;background:color-mix(in srgb,var(--bg) 78%,transparent);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;border-radius:6px}.leg button.off{opacity:.5}.leg i{font-style:normal;font-variant-numeric:tabular-nums;margin-left:6px}
+.tb{position:absolute;z-index:2;pointer-events:none;border-collapse:collapse;font-size:11px;max-width:60%}.tb td{padding:2px 6px}
+#bar{padding:6px 12px;border-top:1px solid var(--line)}#bar button{flex:1;white-space:nowrap}
+.pad{padding:10px 12px}#list{flex:1;overflow-y:auto;margin:0;padding:0 12px 20px;list-style:none}#list li{display:flex;border-bottom:1px solid var(--line);align-items:center}#list .o{flex:1;background:none;text-align:left;padding:10px 0;border-radius:0}#list b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#list .a{min-width:84px;font-size:14px}#list .a.on{background:none;color:var(--act)}#list .m{background:none;padding:0;min-width:44px;font-size:20px}
+#ename{border:0;padding:0;font-weight:700;font-size:18px;background:none}
+#ed{flex:1;min-height:0;position:relative;overflow:auto;border-block:1px solid var(--line);font:14px/21px ui-monospace,"Roboto Mono",Menlo,monospace;tab-size:4}
+#edin{position:relative;min-width:100%;width:max-content;min-height:100%}#hl,#code{font:inherit;white-space:pre;margin:0;padding:8px 24px 120px 46px;tab-size:4;letter-spacing:0}#hl{pointer-events:none;min-height:100%}#code{position:absolute;inset:0;width:100%;height:100%;border:0;resize:none;outline:0;background:none;color:transparent;caret-color:var(--ink);overflow:hidden}
+#nums{position:absolute;left:0;top:8px;width:38px;text-align:right;color:var(--soft);white-space:pre;opacity:.7;user-select:none}
+#hl .c{color:var(--soft)}#hl .q{color:var(--rise)}#hl .k{color:var(--act)}#hl .n{color:var(--fall)}#hl .bl{background:color-mix(in srgb,var(--fall) 25%,transparent)}
+#keys{display:flex;overflow-x:auto;gap:4px;padding:5px 8px;scrollbar-width:none;flex:none}#keys button{flex:none;min-width:44px;min-height:40px;padding:0 10px;font:15px ui-monospace,monospace}
+#msg{padding:8px 12px;font-size:14px;margin:0;white-space:pre-wrap;max-height:110px;overflow:auto}
+dialog{border:0;padding:0;margin:auto auto 0;width:100%;max-width:560px;max-height:86%;background:var(--bg);color:var(--ink);border-radius:16px 16px 0 0}dialog[open]{display:flex;flex-direction:column}dialog::backdrop{background:#0009}
+#sh{padding:12px 16px 4px;justify-content:space-between}#sh h2{margin:0;font-size:19px}#sb{overflow-y:auto;padding:4px 16px calc(20px + env(safe-area-inset-bottom));display:grid;gap:10px}#sb label{display:grid;gap:4px;font-size:14px}#sb label.ck{grid-template-columns:1fr auto;align-items:center;min-height:44px}#sb p{margin:0}.g{display:grid;grid-template-columns:1fr 1fr;gap:8px}.st b{display:block;font-size:20px;font-variant-numeric:tabular-nums}.st div{background:var(--card);border-radius:8px;padding:10px 12px}
+#sb table{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}#sb td,#sb th{padding:7px 4px;border-bottom:1px solid var(--line);text-align:right}#sb :is(td,th):first-child{text-align:left}#eq{width:100%;height:110px}#out{width:100%;height:180px;font:13px ui-monospace,monospace;border:1px solid var(--line);background:var(--card);border-radius:8px;padding:8px}
+#toast{position:fixed;left:16px;right:16px;bottom:88px;background:var(--ink);color:var(--bg);padding:11px 14px;border-radius:8px;z-index:9;font-size:14px;text-align:center}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style></head><body>
+<main>
+<section id="v-chart">
+ <div class="row" id="top"><button id="sym" aria-label="Change symbol">…</button><div id="px" aria-live="off"></div></div>
+ <div id="tfs" role="group" aria-label="Timeframe"></div><p id="note" hidden></p>
+ <div id="wrap"><div id="chart"></div></div>
+ <div class="row" id="bar"><button id="addb" class="go">Add script</button><button id="testb" hidden>Strategy results</button></div>
+</section>
+<section id="v-lib" hidden>
+ <div class="pad row"><input id="find" type="search" placeholder="Search scripts" aria-label="Search scripts"><button id="newb" class="go">New</button></div>
+ <div class="row" style="padding:0 12px 6px"><small id="count" style="flex:1"></small><button id="impb">Import</button><button id="expb">Back up</button></div>
+ <ul id="list"></ul>
+</section>
+<section id="v-edit" hidden>
+ <div class="pad row"><input id="ename" aria-label="Script name" autocomplete="off"><button id="hist">History</button><button id="runb" class="go">Run</button></div>
+ <p id="msg" role="status" class="s"></p>
+ <div id="ed"><div id="edin"><div id="nums" aria-hidden="true"></div><pre id="hl" aria-hidden="true"></pre><textarea id="code" aria-label="Pine code" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" wrap="off"></textarea></div></div>
+ <div id="keys"></div>
+</section>
+</main>
+<nav role="tablist">
+<button role="tab" data-v="chart"><svg viewBox="0 0 24 24"><path d="M7 4v16M4.500 8h5v8h-5zM17 3v16M14.500 6h5v7h-5z"/></svg>Chart</button>
+<button role="tab" data-v="lib"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg>Scripts</button>
+<button role="tab" data-v="edit"><svg viewBox="0 0 24 24"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5"/></svg>Editor</button>
+</nav>
+<dialog id="sheet" aria-labelledby="st"><div class="row" id="sh"><h2 id="st"></h2><button id="sx" class="bare" aria-label="Close">Close</button></div><div id="sb"></div></dialog>
+<div id="toast" role="status" hidden></div>
+<input type="file" id="file" multiple hidden>
+<script src="vendor/charts.js"></script><script src="starters.js"></script><script src="render.js"></script><script src="app.js"></script>
+</body></html>
