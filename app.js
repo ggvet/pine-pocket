@@ -152,6 +152,7 @@ function values() {
   const b = bars[i], p = bars[i - 1]; if (!b) return; const ch = p ? (b.close / p.close - 1) * 100 : 0, d = decimals(info.tick);
   $('px').replaceChildren(b.close.toLocaleString(undefined, {minimumFractionDigits: d, maximumFractionDigits: d}), el('small', {className: ch >= 0 ? 'up' : 'dn', textContent: (ch >= 0 ? '+' : '') + ch.toFixed(2) + '% this bar'}));
 }
+chart.timeScale().subscribeVisibleLogicalRangeChange(() => { clearTimeout(edgeT); edgeT = setTimeout(edge, 150); }); let edgeT;
 chart.subscribeCrosshairMove(m => { const i = m.time !== undefined && m.logical !== undefined ? Math.round(m.logical) : null; hover = i !== null && i >= 0 && i < bars.length ? i : null; values(); });
 setInterval(() => { if (!$('v-chart').hidden && !document.hidden) layout(); }, 400);
 
@@ -161,7 +162,7 @@ async function runLayer(l) {
   const no = loadNo, B = bars; l.busy = true;
   try {
     const R = await call({op: 'run', code: s.code, inputs: l.inputs, props: l.props, symbol: Src.label(S.symbol).replace(/[^A-Za-z0-9._-]/g, '').toUpperCase(), coin: S.symbol, src: live ? Src.kind(S.symbol) : 'file', kind: catOf(S.symbol), key: tdKey, tf: S.tf, bars: B, tick: info.tick, quote: info.quote, live});
-    if (no !== loadNo || !S.layers.includes(l)) return; l.err = null; l.ms = R.ms;
+    if (no !== loadNo || !S.layers.includes(l) || B[0].openTime !== bars[0].openTime) return; l.err = null; l.ms = R.ms;
     while (R.plots[0] && R.plots[0].v.length < bars.length) for (const p of R.plots) { p.v.push(null); if (!p.same) p.po.push(null); }
     show(l, R);
   } catch (e) { if (no !== loadNo) return; l.err = e.message; drop(l.id); }
@@ -174,6 +175,30 @@ const tickRun = () => { if (tickT || !S.layers.length) return; const heavy = S.l
 /* ---------- market data ---------- */
 const catOf = id => { const c = (symbols.find(x => x.id === id) || {}).c || (id.startsWith('td:') ? id.includes('/') ? 'Forex' : 'Stocks' : id.startsWith('kr:') ? 'Crypto' : id.includes(':') ? 'Stocks' : 'Crypto'); return ({Crypto: 'crypto', Forex: 'forex', Indices: 'index', Commodities: 'commodity'})[c] || 'stock'; };
 let lastGood = null, pollT = null, retry = 5000;
+/* older bars load as the chart is scrolled back, up to MAX_BARS so that scripts stay quick on a phone */
+const MAX_BARS = 20000, PAGE = {binance: 2000, okx: 1500, hl: 2000, td: 5000};
+let oldBusy = false, atStart = false, oldWait = 0, told = false;
+async function older(pages = 1) {
+  const k = Src.kind(S.symbol); if (oldBusy || atStart || !live || !PAGE[k] || bars.length >= MAX_BARS || Date.now() < oldWait) return 0;
+  const no = loadNo; let got = 0; oldBusy = true;
+  try {
+    for (let i = 0; i < pages && !atStart && bars.length + got < MAX_BARS; i++) {
+      let rows = []; const first = bars[0].openTime;
+      try { rows = (await Src.bars(S.symbol, S.tf, {end: first - 1, limit: PAGE[k], key: tdKey})).filter(b => b.openTime < first); } catch (e) { if (e.status !== 400) { oldWait = Date.now() + 15000; if (no === loadNo) toast(e.message); break; } }
+      if (no !== loadNo) return got; if (!rows.length) { atStart = true; break; }
+      const view = chart.timeScale().getVisibleLogicalRange(); bars = rows.concat(bars); got += rows.length;
+      for (const v of Object.values(V)) { v.bar = null; for (const d of v.draws) d.set(null, bars, tfMs(S.tf)); }
+      hover = null; drawCandles(); D.data(bars, tfMs(S.tf)); if (view) chart.timeScale().setVisibleLogicalRange({from: view.from + rows.length, to: view.to + rows.length});
+    }
+    if (got) await runAll();
+  } finally { oldBusy = false; edge(); }
+  return got;
+}
+const contract = () => live && ((/^(okx|hl|krx)$/.test(Src.kind(S.symbol)) && catOf(S.symbol) === 'stock') || Src.kind(S.symbol) === 'kr' && catOf(S.symbol) === 'forex');
+function edge() { // what to do when the left edge of the data is on screen
+  const r = chart.timeScale().getVisibleLogicalRange(); if (!r || !bars.length) return; $('full').hidden = !(contract() && r.from < 5);
+  if (r.from < 40) { if (!atStart && PAGE[Src.kind(S.symbol)] && live && bars.length < MAX_BARS) older(); else if (r.from < 0 && live && !told) { told = true; toast(bars.length >= MAX_BARS ? `${MAX_BARS.toLocaleString()} bars loaded, the most this app keeps. Use a higher timeframe to go further back.` : 'First bar available here: ' + new Date(bars[0].openTime).toLocaleDateString(undefined, {dateStyle: 'medium'})); } }
+}
 async function tickFor(id, B) {
   const k = Src.kind(id), px = B[B.length - 1].close;
   if (k === 'binance') try { const r = await (await fetch('https://data-api.binance.vision/api/v3/exchangeInfo?symbol=' + id)).json(), q = r.symbols[0]; return {tick: +q.filters.find(f => f.filterType === 'PRICE_FILTER').tickSize, quote: q.quoteAsset}; } catch {}
@@ -190,7 +215,7 @@ async function load(keepView) {
   const own = sets.find(d => d.id === S.symbol); let B, liveNow = !own, sample = false; const {symbol, tf} = S, view = keepView === true && bars.length ? chart.timeScale().getVisibleLogicalRange() : null, had = bars.length;
   $('symn').textContent = Src.label(symbol); $('syms').textContent = Src.from(symbol, own); note('');
   if (own) B = fromSet(own);
-  else try { B = await Src.bars(symbol, tf, {limit: 2000, key: tdKey}); if (no !== loadNo) return; if (!B.length) throw Object.assign(new Error('No price history for ' + Src.label(symbol) + '.'), {status: 400}); info = await tickFor(symbol, B); }
+  else try { B = await Src.bars(symbol, tf, {limit: Src.kind(symbol) === 'td' ? 5000 : 2000, key: tdKey}); if (no !== loadNo) return; if (!B.length) throw Object.assign(new Error('No price history for ' + Src.label(symbol) + '.'), {status: 400}); info = await tickFor(symbol, B); }
   catch (e) {
     if (no !== loadNo) return;
     if (e.status && lastGood && lastGood !== symbol + '|' + tf) { toast(e.message); [S.symbol, S.tf] = lastGood.split('|'); return load(); }
@@ -198,7 +223,7 @@ async function load(keepView) {
     liveNow = false; sample = true; const d = await (await fetch('data/sample.json')).json(); if (tfMs(S.tf) < 36e5) S.tf = '60';
     B = fromSet({tf: '60', bars: d, tick: .01}); note('Live prices are not reachable here. This is a saved BTCUSDT sample ending ' + new Date(d[d.length - 1][0]).toLocaleString(undefined, {dateStyle: 'medium', timeStyle: 'short'}) + '.');
   }
-  if (no !== loadNo) return; const same = D.symbol === S.symbol; live = liveNow; bars = B; if (!sample) lastGood = S.symbol + '|' + S.tf; Object.keys(V).forEach(drop);
+  if (no !== loadNo) return; const same = D.symbol === S.symbol; live = liveNow; bars = B; atStart = false; told = false; oldWait = Date.now() + 1500; if (!sample) lastGood = S.symbol + '|' + S.tf; Object.keys(V).forEach(drop);
   candles.applyOptions({priceFormat: {type: 'price', precision: decimals(info.tick), minMove: info.tick}});
   drawCandles();
   if (same) D.data(bars, tfMs(S.tf)); else { const mine = await kvGet('draw:' + S.symbol); if (no !== loadNo) return; D.symbol = S.symbol; D.load(mine || [], bars, tfMs(S.tf)); if (S.layout && lay()?.symbol !== S.symbol) S.layout = null; }
@@ -230,8 +255,10 @@ const shut = () => $('sheet').open && $('sheet').close();
 $('sx').onclick = shut; $('sheet').onclick = e => { if (e.target === $('sheet')) shut(); };
 const btn = (t, f, c = '') => { const b = el('button', {textContent: t, className: c}); b.onclick = f; return b; };
 let symCat = 'Favourites', symT, symMax = 80;
-$('sym').onclick = () => {
-  const i = el('input', {id: 'q', type: 'search', placeholder: 'Search: gold, tesla, S&P, SOL…', autocomplete: 'off'}), chips = el('div', {className: 'chips'}), box = el('div'), CATS = ['Favourites', 'All', 'Crypto', 'Stocks', 'Indices', 'Commodities', 'Forex', 'Real shares', 'Your files'];
+$('full').onclick = () => { const x = symbols.find(k => k.id === S.symbol), t = Src.label(S.symbol).replace(/x$/, ''); symCat = 'Real shares'; symSheet(Src.kind(S.symbol) === 'kr' ? t.slice(0, 3) + '/' + t.slice(3) : (x?.n || t).split(',')[0]); };
+$('sym').onclick = () => { if (symCat === 'Real shares') symCat = 'Favourites'; symSheet(); };
+function symSheet(q0 = '') {
+  const i = el('input', {id: 'q', type: 'search', placeholder: 'Search: gold, tesla, S&P, SOL…', autocomplete: 'off', value: q0}), chips = el('div', {className: 'chips'}), box = el('div'), CATS = ['Favourites', 'All', 'Crypto', 'Stocks', 'Indices', 'Commodities', 'Forex', 'Real shares', 'Your files'];
   const go = id => { if (id.startsWith('td:') && !tdKey) { symCat = 'Real shares'; fill(); return; } S.symbol = id; shut(); load(); };
   const row = x => { const on = S.fav.includes(x.id), a = el('button', {}, el('b', {textContent: Src.label(x.id)}), el('small', {textContent: [x.n !== Src.label(x.id) && x.n, x.from || Src.from(x.id)].filter(Boolean).join(', ')})), f = el('button', {className: 'x' + (on ? ' on' : ''), textContent: on ? '★' : '☆', ariaLabel: (on ? 'Remove from' : 'Add to') + ' favourites'}); a.onclick = () => go(x.id); f.onclick = () => { S.fav = on ? S.fav.filter(k => k !== x.id) : [...S.fav, x.id]; saveS(); fill(); }; return el('div', {className: 'li'}, a, f); };
   const known = id => symbols.find(s => s.id === id) || {id, n: sets.some(d => d.id === id) ? 'Your file' : Src.label(id)};
@@ -251,7 +278,7 @@ $('sym').onclick = () => {
     const n = L.length; box.replaceChildren(...L.slice(0, symMax).map(row), ...(n > symMax ? [btn(`Show more (${n - symMax} left)`, () => { symMax += 200; fill(); })] : []), more, ...(n ? [] : [say(symbols.length ? 'Nothing found here. For US shares and ETFs, try Real shares.' : 'The symbol list could not be loaded. Check your connection.')]), ...(['Stocks', 'Indices', 'Commodities', 'Forex'].includes(symCat) ? [say(symCat === 'Forex' ? 'Kraken pairs trade every day, weekends included.' : 'Perpetual contracts and tokenized shares follow the real price closely but are not the exchange listing. They also trade when the exchange is closed.')] : []));
   };
   i.oninput = () => { symMax = 80; fill(); }; fill(); sheet('Symbols', i, chips, box); if (!symbols.length) loadSymbols().then(() => $('sheet').open && $('st').textContent === 'Symbols' && fill());
-};
+}
 async function loadSymbols() { try { const l = await Src.list(); if (l.length) { symbols = l; put('kv', {at: Date.now(), l}, 'symbols2'); } } catch {} }
 function csv(files) { for (const f of files) f.text().then(t => {
   const L = t.trim().split(/\r?\n/), sep = [';', '\t', ','].find(c => L[0].includes(c)) || ',', H = L[0].toLowerCase().split(sep).map(s => s.replace(/["<>\s]/g, '')), at = (...n) => H.findIndex(h => n.some(k => h === k || h.startsWith(k)));
@@ -379,10 +406,11 @@ function results(pickId) {
   const all = S.layers.filter(x => V[x.id]?.R.strat), l = all.find(x => x.id === pickId) || all[0];
   if (!l) return sheet('Strategy results', el('p', {textContent: S.layers.some(x => x.busy) ? 'The strategy is still running. Try again in a moment.' : 'No strategy is on the chart. Add one from your scripts to see how it would have performed.'}), btn('Choose a script', () => { shut(); go('lib'); }, 'go'));
   const R = V[l.id].R, s = R.strat, n = s.closed.length, m = v => fmt(v) + ' ' + (s.currency && s.currency !== 'NONE' ? s.currency : info.quote);
+  const from0 = bars[0].openTime, more = btn('Test on more history', async () => { more.disabled = true; more.textContent = 'Loading older bars…'; oldWait = 0; await older(3); if ($('sheet').open && $('st').textContent === 'Strategy results') results(l.id); if (bars[0].openTime === from0) toast('No older bars are available for this symbol and timeframe.'); }); more.hidden = !live || atStart || !PAGE[Src.kind(S.symbol)] || bars.length >= MAX_BARS;
   const card = (k, v, c = '') => el('div', {}, el('small', {textContent: k}), el('b', {textContent: v, className: c})); let e = s.capital; const eq = [e, ...s.closed.map(t => e += t.profit)], lo = Math.min(...eq), hi = Math.max(...eq);
   const svg = `<svg id="eq" viewBox="0 0 300 100" preserveAspectRatio="none" role="img" aria-label="Equity after each closed trade"><polyline fill="none" stroke="var(--act)" stroke-width="2" vector-effect="non-scaling-stroke" points="${eq.map((v, i) => (eq.length > 1 ? i / (eq.length - 1) * 300 : 0).toFixed(1) + ',' + (95 - (v - lo) / (hi - lo || 1) * 90).toFixed(1)).join(' ')}"/></svg>`, g = el('div'); g.innerHTML = svg;
   const tb = el('table', {}, el('tr', {}, ...['Trade', 'In', 'Out', 'Profit'].map(t => el('th', {textContent: t}))), ...s.closed.slice(-50).reverse().map(t => el('tr', {}, el('td', {textContent: t.side + ' ' + new Date(t.et).toLocaleDateString(undefined, {day: 'numeric', month: 'short'})}), el('td', {textContent: fmt(t.ep)}), el('td', {textContent: fmt(t.xp)}), el('td', {textContent: fmt(t.profit), className: t.profit >= 0 ? 'up' : 'dn'}))));
-  sheet('Strategy results', ...(all.length > 1 ? [el('div', {className: 'chips'}, ...all.map(x => { const b = btn(V[x.id].R.title || byId(x.sid).name, () => results(x.id)); b.setAttribute('aria-pressed', x === l); return b; }))] : []), el('p', {className: 's', textContent: `${R.title || byId(l.sid).name}, ${S.symbol}, ${bars.length} bars from ${new Date(bars[0].openTime).toLocaleDateString()}`}), el('div', {className: 'g st'}, card('Net profit', m(s.net), s.net >= 0 ? 'up' : 'dn'), card('Return', (s.net / s.capital * 100).toFixed(2) + '%', s.net >= 0 ? 'up' : 'dn'), card('Closed trades', n), card('Winning trades', n ? (s.wins / n * 100).toFixed(1) + '%' : 'None yet'), card('Profit factor', s.loss ? Math.abs(s.gross / s.loss).toFixed(2) : 'No losses'), card('Max drawdown', m(Math.abs(s.dd)))), ...(n ? [el('small', {textContent: 'Equity after each closed trade'}), g, tb] : [el('p', {textContent: 'No trades closed. If you expected some, check that the initial capital can buy the order size.'})]), ...(n > 50 ? [el('small', {textContent: 'Showing the latest 50 trades.'})] : []));
+  sheet('Strategy results', ...(all.length > 1 ? [el('div', {className: 'chips'}, ...all.map(x => { const b = btn(V[x.id].R.title || byId(x.sid).name, () => results(x.id)); b.setAttribute('aria-pressed', x === l); return b; }))] : []), el('p', {className: 's', textContent: `${R.title || byId(l.sid).name}, ${Src.label(S.symbol)}, ${bars.length} bars from ${new Date(bars[0].openTime).toLocaleDateString()}`}), more, el('div', {className: 'g st'}, card('Net profit', m(s.net), s.net >= 0 ? 'up' : 'dn'), card('Return', (s.net / s.capital * 100).toFixed(2) + '%', s.net >= 0 ? 'up' : 'dn'), card('Closed trades', n), card('Winning trades', n ? (s.wins / n * 100).toFixed(1) + '%' : 'None yet'), card('Profit factor', s.loss ? Math.abs(s.gross / s.loss).toFixed(2) : 'No losses'), card('Max drawdown', m(Math.abs(s.dd)))), ...(n ? [el('small', {textContent: 'Equity after each closed trade'}), g, tb] : [el('p', {textContent: 'No trades closed. If you expected some, check that the initial capital can buy the order size.'})]), ...(n > 50 ? [el('small', {textContent: 'Showing the latest 50 trades.'})] : []));
 }
 
 /* ---------- library ---------- */
