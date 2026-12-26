@@ -61,11 +61,12 @@ class DrawLayer {
   paneViews() { return this.views; }
   set(r, bars, step, main) { this.r = r; this.bars = bars; this.step = step; this.main = main; this.req && this.req(); }
   idx(t) { const B = this.bars, n = B.length; if (t >= B[n - 1].openTime) return n - 1 + (t - B[n - 1].openTime) / this.step; if (t <= B[0].openTime) return (t - B[0].openTime) / this.step; let a = 0, b = n - 1; while (b - a > 1) { const m = (a + b) >> 1; B[m].openTime <= t ? a = m : b = m; } return a; }
-  x(v, loc) { const T = this.chart.timeScale(), i = loc === 'bt' ? this.idx(v) : v, f = Math.floor(i), a = T.logicalToCoordinate(f); return a === null ? null : a + (i - f) * T.options().barSpacing; }
+  x(v, loc) { const T = this.chart.timeScale(), i = loc === 'bt' ? this.idx(v) : v, f = Math.floor(i), a = T.logicalToCoordinate(f); return a === null ? null : a + (i - f) * this.sp(); }
+  sp() { const T = this.chart.timeScale(); return (T.logicalToCoordinate(1000) - T.logicalToCoordinate(0)) / 1000; }
   y(p) { return this.series.priceToCoordinate(p); }
   paint(g, size, z) {
     if (!this.r || !this.chart || !this.bars) return;
-    const {width: W, height: H} = size, R = this.r, B = this.bars, sp = this.chart.timeScale().options().barSpacing;
+    const {width: W, height: H} = size, R = this.r, B = this.bars, sp = this.sp();
     const vr = this.chart.timeScale().getVisibleLogicalRange(); if (!vr) return;
     const a = Math.max(0, Math.floor(vr.from) - 1), b = Math.min(B.length - 1, Math.ceil(vr.to) + 1);
     g.save();

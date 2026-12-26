@@ -1,10 +1,7 @@
 // Runs Pine scripts away from the screen thread. Receives bars + source, returns plain data.
-const API = 'https://data-api.binance.vision/api/v3/';
-const BIN = {'1':'1m','3':'3m','5':'5m','15':'15m','30':'30m','60':'1h','120':'2h','240':'4h','360':'6h','480':'8h','720':'12h',D:'1d','1D':'1d','3D':'3d',W:'1w','1W':'1w',M:'1M','1M':'1M'};
 const L = PineTSLib;
 const plain = t => String(t).split(':').pop().split(';')[0].toUpperCase();
-const norm = tf => ({'1D':'D','1W':'W','1M':'M'})[tf] || String(tf);
-const ms = tf => { tf = norm(tf); return tf === 'D' ? 864e5 : tf === 'W' ? 6048e5 : tf === 'M' ? 2592e6 : tf === '3D' ? 2592e5 : +tf * 6e4; };
+const norm = Src.norm, ms = Src.ms;
 const cache = new Map();
 
 function bucket(t, tf) {
@@ -22,29 +19,17 @@ function aggregate(bars, tf) {
   }
   return out;
 }
-async function klines(symbol, tf, start, end, limit) {
-  const interval = BIN[tf];
-  if (!interval) throw new Error('Timeframe "' + tf + '" is not available from Binance.');
-  const key = [symbol, tf, start, end, limit].join(), hit = cache.get(key);
-  if (hit && Date.now() - hit.at < 15000) return hit.rows;
-  let rows = [], from = start, to = end;
-  for (let i = 0; i < 6; i++) {
-    const q = new URLSearchParams({symbol, interval, limit: 1000});
-    if (from) q.set('startTime', from);
-    if (to) q.set('endTime', to);
-    const r = await fetch(API + 'klines?' + q);
-    if (!r.ok) throw new Error('Binance has no data for ' + symbol + ' (' + r.status + ').');
-    const k = await r.json();
-    rows = from ? rows.concat(k) : k.concat(rows);
-    if (k.length < 1000 || (!from && rows.length >= (limit || 1000))) break;
-    if (from) from = k[k.length - 1][6] + 1; else to = k[0][0] - 1;
-  }
-  rows = rows.map(k => ({openTime: k[0], open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5], closeTime: k[6] + 1}));
-  cache.set(key, {at: Date.now(), rows});
+async function klines(id, tf, start, end, limit, key) {
+  const k = [id, tf, start, end, limit].join(), hit = cache.get(k), keepFor = id.startsWith('td:') ? 6e5 : 15000;
+  if (hit && Date.now() - hit.at < keepFor) return hit.rows;
+  const rows = await Src.bars(id, tf, {start, end, limit, key});
+  cache.set(k, {at: Date.now(), rows}); if (cache.size > 40) cache.delete(cache.keys().next().value);
   return rows;
 }
+// Another symbol asked for by request.security(): crypto pairs come from Binance, the rest from the chart's own source.
+const other = (sym, job) => /(USDT|USDC|FDUSD|BTC|ETH|BNB)$/.test(sym) && sym.length > 4 ? sym : job.src === 'td' ? 'td:' + sym : 'xyz:' + sym;
 function provider(job) {
-  const info = t => ({ticker: t, tickerid: t, root: t, main_tickerid: t, prefix: job.live ? 'BINANCE' : 'FILE', description: t, type: job.live ? 'crypto' : 'stock',
+  const info = t => ({ticker: t, tickerid: t, root: t, main_tickerid: t, prefix: ({binance: 'BINANCE', hl: 'HYPERLIQUID', td: 'TWELVEDATA'})[job.src] || 'FILE', description: t, type: job.kind || 'stock',
     timezone: 'Etc/UTC', session: '24x7', currency: job.quote || 'USD', basecurrency: '', mintick: job.tick, minmove: 1, pricescale: Math.round(1 / job.tick), pointvalue: 1, mincontract: 1e-6, volumetype: 'base'});
   return {
     configure() {},
@@ -53,7 +38,7 @@ function provider(job) {
       const sym = plain(t); tf = norm(tf);
       const same = sym === job.symbol;
       if (same && tf === norm(job.tf) && !(s < job.bars[0].openTime - ms(tf) * 1000)) return job.bars;
-      if (job.live) return klines(sym, tf, s, e, limit);
+      if (job.live) { const id = same ? job.coin : other(sym, job); if (!same && id.startsWith('xyz:')) job.warn.push(sym + ' was loaded from Hyperliquid, which follows the price but is not the exchange listing.'); return klines(id, tf, s, e, limit, job.key); }
       if (!same) throw new Error('This chart uses saved data, so the script cannot load ' + sym + '.');
       if (ms(tf) < ms(job.tf)) throw new Error('This chart uses saved ' + job.tf + ' data, so the script cannot load the lower timeframe ' + tf + '.');
       return aggregate(job.bars, tf);
@@ -61,12 +46,16 @@ function provider(job) {
   };
 }
 function meta(code) {
-  const I = new L.Indicator(code), inputs = I.getInputsMeta();
-  return {type: I.getDeclarationType(), inputs};
+  const I = new L.Indicator(code), inputs = I.getInputsMeta(), type = I.getDeclarationType();
+  let props = null;
+  if (type === 'strategy') { props = {}; for (const p of I.getPropsMeta()) props[p.name] = I.prop[p.name] ?? p.defval; }
+  return {type, inputs, props};
 }
 async function run(job) {
   const t0 = performance.now(), I = new L.Indicator(job.code), type = I.getDeclarationType();
   for (const k in job.inputs || {}) I.inputs[k] = job.inputs[k];
+  if (type === 'strategy') for (const k in job.props || {}) I.prop[k] = job.props[k];
+  job.warn = [];
   const P = new L.PineTS(provider(job), job.symbol, job.tf, job.bars.length);
   P.setMaxLoops(500000);
   const c = await P.run(I), n = job.bars.length;
@@ -96,7 +85,7 @@ async function run(job) {
     const s = c.strategy, tr = t => ({id: t.entry_id, side: t.size < 0 ? 'Short' : 'Long', size: Math.abs(t.size), ei: t.entry_bar_index, et: t.entry_time, ep: t.entry_price, xi: t.exit_bar_index, xt: t.exit_time, xp: t.exit_price, xid: t.exit_comment || '', profit: t.profit});
     strat = {capital: s.initial_capital, net: s.netprofit, gross: s.grossprofit, loss: s.grossloss, open: s.openprofit, dd: s.max_drawdown, wins: s.wintrades, losses: s.losstrades, closed: s.closedtrades.map(tr), opened: s.opentrades.map(tr), currency: s.account_currency};
   }
-  return {type, title: cfg.shorttitle || cfg.title || '', overlay: !!cfg.overlay, plots, draw, strat, warnings: (c.warnings || []).map(w => w.message || String(w)).slice(0, 5), ms: Math.round(performance.now() - t0)};
+  return {type, title: cfg.shorttitle || cfg.title || '', overlay: !!cfg.overlay, plots, draw, strat, warnings: [...new Set(job.warn), ...(c.warnings || []).map(w => w.message || String(w))].slice(0, 5), ms: Math.round(performance.now() - t0)};
 }
 onmessage = async ({data: m}) => {
   try {

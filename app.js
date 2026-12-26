@@ -2,9 +2,7 @@
 const $ = id => document.getElementById(id), LC = LightweightCharts;
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.filter(k => k !== null && k !== undefined)); return e; };
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
-const API = 'https://data-api.binance.vision/api/v3/';
 const TFS = [['1','1m'],['5','5m'],['15','15m'],['30','30m'],['60','1h'],['240','4h'],['D','1D'],['W','1W'],['M','1M']];
-const BIN = {1:'1m',5:'5m',15:'15m',30:'30m',60:'1h',240:'4h',D:'1d',W:'1w',M:'1M'};
 const tfMs = t => ({D: 864e5, W: 6048e5, M: 2592e6})[t] || t * 6e4;
 let toastT; const toast = m => { $('toast').textContent = m; $('toast').hidden = false; clearTimeout(toastT); toastT = setTimeout(() => $('toast').hidden = true, 3200); };
 
@@ -15,7 +13,7 @@ const tx = (s, mode, f) => new Promise((res, rej) => { if (!db) return res(undef
 const put = (s, v, k) => tx(s, 'readwrite', o => k ? o.put(v, k) : o.put(v)).catch(() => toast('Could not save. Phone storage may be full.'));
 
 /* ---------- state ---------- */
-let scripts = [], sets = [], S = {symbol: 'BTCUSDT', tf: '60', layers: [], open: null};
+let scripts = [], sets = [], S = {symbol: 'BTCUSDT', tf: '60', layers: [], open: null, scale: {}, fav: ['BTCUSDT', 'ETHUSDT', 'xyz:SP500', 'xyz:XYZ100', 'xyz:GOLD', 'xyz:EUR', 'xyz:NVDA', 'xyz:TSLA'], layout: null}, layouts = [], symbols = [], tdKey = '';
 let bars = [], info = {tick: .01, quote: 'USDT'}, live = true, ws = null, loadNo = 0, baseTf = '60';
 const saveS = () => put('kv', S, 'state');
 const byId = id => scripts.find(s => s.id === id);
@@ -24,7 +22,7 @@ const byId = id => scripts.find(s => s.id === id);
 let wk = null, wurl = null, jobs = new Map(), jn = 0, chain = Promise.resolve();
 async function worker() {
   if (wk) return wk;
-  if (!wurl) { const t = await Promise.all(['vendor/pinets.js', 'worker.js'].map(async u => { const r = await fetch(u); if (!r.ok) throw new Error('The Pine engine did not load. Check your connection and reopen the app.'); return r.text(); })); wurl = URL.createObjectURL(new Blob(['var window=self;\n', t[0], '\n', t[1]], {type: 'text/javascript'})); }
+  if (!wurl) { const t = await Promise.all(['vendor/pinets.js', 'data.js', 'worker.js'].map(async u => { const r = await fetch(u); if (!r.ok) throw new Error('The Pine engine did not load. Check your connection and reopen the app.'); return r.text(); })); wurl = URL.createObjectURL(new Blob(['var window=self;\n', t[0], '\n', t[1], '\n', t[2]], {type: 'text/javascript'})); }
   wk = new Worker(wurl);
   wk.onmessage = ({data}) => { const j = jobs.get(data.id); if (!j) return; jobs.delete(data.id); clearTimeout(j.t); data.err ? j.no(new Error(data.err)) : j.ok(data.ok); };
   wk.onerror = e => { const x = [...jobs.values()]; jobs.clear(); wk = null; x.forEach(j => { clearTimeout(j.t); j.no(new Error(e.message || 'The Pine engine stopped.')); }); };
@@ -49,16 +47,27 @@ matchMedia('(prefers-color-scheme:dark)').addEventListener('change', retheme);
 new MutationObserver(retheme).observe(document.documentElement, {attributes: true, attributeFilter: ['data-theme']});
 
 const V = {}; // what is on screen, by layer id
+const shown = l => l.on !== false && l.vis?.[S.tf] !== false;
+const hexa = c => { c = String(c || ''); return /^#[0-9a-f]{8}$/i.test(c) ? c.toUpperCase() : /^#[0-9a-f]{6}$/i.test(c) ? c.toUpperCase() + 'FF' : null; };
+const kindOf = p => String(p.o.style || 'style_line').replace('style_', '');
+// The person's own look for a script is applied on top of what the script returns.
+function styled(l, R) {
+  const st = l.style || {}; if (!Object.keys(st).length) return R;
+  return {...R, plots: R.plots.map(p => { const s = st[p.key]; if (!s) return p; const map = s.map || {}, re = c => map[hexa(c)] || c, fix = o => { if (!o) return o; const n = {...o}; for (const k of ['color', 'textcolor', 'wickcolor', 'bordercolor', 'top_color', 'bottom_color']) if (n[k]) n[k] = re(n[k]); return n; };
+    const o = fix(p.o); if (s.hide) o.display = 'none'; if (s.w) o.linewidth = s.w; if (s.style) kindOf(p) === 'hline' ? o.linestyle = s.style : o.style = 'style_' + s.style; if (kindOf(p) === 'hline' && !o.color && map['#787B86FF']) o.color = map['#787B86FF'];
+    let po = p.same ? fix(p.po) : p.po.map(fix); if (kindOf(p) === 'hline' && p.same && !po.color && o.color) po = {...po, color: o.color}; return {...p, o, po}; }), draw: st._draw?.hide ? {} : st._table?.hide ? {...R.draw, tables: []} : R.draw};
+}
 const decimals = t => Math.max(0, Math.min(8, Math.round(-Math.log10(t))));
 const fmt = v => typeof v !== 'number' ? '' : Math.abs(v) >= 1e6 ? Intl.NumberFormat(undefined, {notation: 'compact', maximumFractionDigits: 2}).format(v) : v.toLocaleString(undefined, {maximumFractionDigits: Math.abs(v) < 1 ? 6 : Math.abs(v) < 100 ? 3 : 2});
 
 function drawCandles() {
-  let over = null; for (const l of S.layers) if (l.on !== false && V[l.id]?.bar) over = V[l.id].bar;
+  let over = null; for (const l of S.layers) if (shown(l) && V[l.id]?.bar) over = V[l.id].bar;
   candles.setData(bars.map((b, i) => { const o = {time: b.openTime / 1000, open: b.open, high: b.high, low: b.low, close: b.close}, c = over && over(i); if (c) o.color = o.wickColor = c; return o; }));
 }
 function drop(id) { const v = V[id]; if (!v) return; for (const [s, d] of v.att) try { s.detachPrimitive(d); } catch {} for (const s of v.series) try { chart.removeSeries(s); } catch {} v.tables.forEach(t => t.remove()); delete V[id]; }
 
-function show(layer, R) {
+function show(layer, raw) {
+  const R = styled(layer, raw);
   const styleOf = p => { const s = String(p.o.style || 'style_line').replace('style_', ''); return s; };
   const isPlot = p => !['shape', 'char', 'fill', 'background', 'barcolor'].includes(styleOf(p));
   const po = p => i => p.same ? p.po : p.po[i] || {};
@@ -73,7 +82,7 @@ function show(layer, R) {
     const pane = R.overlay ? 0 : chart.panes().length;
     for (const p of lines) {
       const st = {style: styleOf(p), width: p.o.linewidth || 1, base: p.o.histbase ?? 0, dash: p.o.linestyle};
-      const s = chart.addCustomSeries(new PlotView(st), {priceLineVisible: false, lastValueVisible: st.style !== 'hline', priceFormat: over(p) ? {type: 'price', precision: decimals(info.tick), minMove: info.tick} : {type: 'custom', minMove: 1e-8, formatter: fmt}}, over(p) ? 0 : pane);
+      const s = chart.addCustomSeries(new PlotView(st), {priceLineVisible: false, lastValueVisible: false, priceFormat: over(p) ? {type: 'price', precision: decimals(info.tick), minMove: info.tick} : {type: 'custom', minMove: 1e-8, formatter: fmt}}, over(p) ? 0 : pane);
       v.series.push(s);
     }
     // A pane needs one series even when a script only draws shapes or tables.
@@ -83,14 +92,15 @@ function show(layer, R) {
     for (const s of R.overlay ? [candles] : [own, candles]) { const d = new DrawLayer(); d.ink = C.ink; s.attachPrimitive(d); v.att.push([s, d]); v.draws.push(d); }
     if (!R.overlay) try { chart.panes()[0].setStretchFactor(3); own.getPane().setStretchFactor(1); } catch {}
   }
-  v.R = R;
+  v.R = R; v.raw = raw;
   const n = bars.length, T = bars.map(b => b.openTime / 1000);
   lines.forEach((p, k) => {
     const off = p.o.offset || 0, f = po(p), hl = styleOf(p) === 'hline';
     v.series[k].setData(T.map((time, i) => { const j = i - off, x = j >= 0 && j < n ? p.v[j] : null; if (x === null || x === undefined || Array.isArray(x) && x.some(q => q === null)) return {time}; const o = f(j); return {time, v: x, i, c: o.color || (hl ? '#787b86' : null), wick: o.wickcolor, border: o.bordercolor}; }));
     const last = f(n - 1); if (last.color) v.series[k].applyOptions({color: last.color.slice(0, 7)});
-    v.series[k].applyOptions({visible: layer.on !== false});
+    v.series[k].applyOptions({visible: shown(layer), lastValueVisible: !hl && layer.tags !== false});
   });
+  if (!R.overlay && v.off !== !shown(layer)) { v.off = !shown(layer); try { v.own.getPane().setStretchFactor(v.off ? .1 : 1); } catch {} }
   if (v.dummy) v.dummy.setData(T.map(time => ({time, v: 0, c: null})));
   const D = R.draw, blank = {bg: [], fills: [], linefills: [], boxes: [], lines: [], polys: [], shapes: [], labels: [], marks: []}, val = k => R.plots.find(p => p.key === k)?.v || [];
   const bg = R.plots.filter(p => styleOf(p) === 'background' && vis(p)), sh = R.plots.filter(p => ['shape', 'char'].includes(styleOf(p)) && vis(p));
@@ -103,7 +113,7 @@ function show(layer, R) {
     linefills: (D.linefills || []).filter(x => (R.overlay || !!x.force_overlay) === main), boxes: (D.boxes || []).filter(x => (R.overlay || !!x.force_overlay) === main),
     polys: (D.polylines || []).filter(x => (R.overlay || !!x.force_overlay) === main), labels: (D.labels || []).filter(x => (R.overlay || !!x.force_overlay) === main),
     marks: main && R.strat ? [...R.strat.closed, ...R.strat.opened].flatMap(t => [{i: t.ei, up: t.side === 'Long', t: t.id, c: t.side === 'Long' ? C.up : C.dn}, ...(t.xi !== undefined && t.xi !== null ? [{i: t.xi, up: t.side !== 'Long', t: 'Exit', c: C.soft}] : [])]) : []});
-  const off = layer.on === false;
+  const off = !shown(layer);
   if (R.overlay) v.draws[0].set(off ? null : pick(true), bars, tfMs(S.tf)); else { v.draws[0].set(off ? null : pick(false), bars, tfMs(S.tf)); v.draws[1].set(off ? null : pick(true), bars, tfMs(S.tf)); }
   const bc = R.plots.find(p => styleOf(p) === 'barcolor'); v.bar = bc ? i => po(bc)(i).color : null;
   v.tables.forEach(t => t.remove()); v.tables = off ? [] : (D.tables || []).filter(t => t.cells).map(t => table(t, v));
@@ -120,17 +130,17 @@ function table(t, v) {
 let legs = [], hover = null;
 function layout() {
   const ps = chart.panes(), tops = []; let y = 0; for (const p of ps) { tops.push(y); y += p.getHeight() + 1; }
-  const rw = chart.priceScale('right').width();
+  const rw = chart.priceScale('right').width(); $('scale').style.right = rw + 6 + 'px'; $('scale').style.top = (ps[0]?.getHeight() || 0) - 40 + 'px';
   for (const [e, own] of legs) { let k = 0; try { k = own ? own.getPane().paneIndex() : 0; } catch {} e.style.top = (tops[k] || 0) + 4 + 'px'; }
   for (const v of Object.values(V)) for (const e of v.tables) { let k = 0; try { k = v.R.overlay ? 0 : v.own.getPane().paneIndex(); } catch {} const h = ps[k]?.getHeight() || 0, [a, b] = e._pos; e.style.top = (tops[k] || 0) + (a === 'top' ? 6 : a === 'bottom' ? h - e.offsetHeight - 6 : (h - e.offsetHeight) / 2) + 'px'; if (b === 'left') e.style.left = '6px'; else if (b === 'center') { e.style.left = '50%'; e.style.transform = 'translateX(-50%)'; } else e.style.right = rw + 6 + 'px'; }
 }
 function legend() {
-  legs.forEach(l => l[0].remove()); legs = [];
+  legs.forEach(l => l[0].remove()); legs = []; for (const v of Object.values(V)) v.leg = null;
   const main = el('div', {className: 'leg'}); $('wrap').append(main); legs.push([main, null]);
   for (const l of S.layers) {
     const v = V[l.id], s = byId(l.sid); if (!s) continue;
-    const b = el('button', {textContent: v?.R?.title || s.name, className: l.on === false ? 'off' : ''}); if (l.err) { b.classList.add('dn'); b.textContent += ': error'; } else if (l.busy && !v) b.textContent += ' …';
-    if (v && !l.err && l.on !== false) { const box = el('span'); b.append(box); v.leg = box; }
+    const b = el('button', {textContent: v?.R?.title || s.name, className: shown(l) ? '' : 'off'}); if (l.err) { b.classList.add('dn'); b.textContent += ': error'; } else if (l.busy && !v) b.textContent += ' …';
+    if (v && !l.err && shown(l) && l.vals !== false) { const box = el('span'); b.append(box); v.leg = box; }
     b.onclick = () => layerSheet(l);
     if (v && !v.R.overlay && !l.err) { const d = el('div', {className: 'leg'}, b); $('wrap').append(d); legs.push([d, v.own]); } else main.append(b);
   }
@@ -150,7 +160,7 @@ async function runLayer(l) {
   const s = byId(l.sid); if (!s || !bars.length) return;
   const no = loadNo, B = bars; l.busy = true;
   try {
-    const R = await call({op: 'run', code: s.code, inputs: l.inputs, symbol: S.symbol, tf: S.tf, bars: B, tick: info.tick, quote: info.quote, live});
+    const R = await call({op: 'run', code: s.code, inputs: l.inputs, props: l.props, symbol: Src.label(S.symbol).replace(/[^A-Za-z0-9._-]/g, ''), coin: S.symbol, src: live ? Src.kind(S.symbol) : 'file', kind: catOf(S.symbol), key: tdKey, tf: S.tf, bars: B, tick: info.tick, quote: info.quote, live});
     if (no !== loadNo || !S.layers.includes(l)) return; l.err = null; l.ms = R.ms;
     while (R.plots[0] && R.plots[0].v.length < bars.length) for (const p of R.plots) { p.v.push(null); if (!p.same) p.po.push(null); }
     show(l, R);
@@ -162,41 +172,52 @@ let tickT = null;
 const tickRun = () => { if (tickT || !S.layers.length) return; const heavy = S.layers.reduce((a, l) => a + (l.ms || 0), 0); tickT = setTimeout(async () => { if (!document.hidden && !$('v-chart').hidden) await runAll(); tickT = null; }, Math.max(3000, heavy * 6)); };
 
 /* ---------- market data ---------- */
-const toBar = k => ({openTime: k[0], open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5], closeTime: (k[6] || k[0]) + 1});
-const get = async p => { const c = new AbortController(), t = setTimeout(() => c.abort(), 12000); try { const r = await fetch(API + p, {signal: c.signal}); if (!r.ok) throw Object.assign(new Error('http ' + r.status), {status: r.status}); return await r.json(); } finally { clearTimeout(t); } };
+const catOf = id => { const c = (symbols.find(x => x.id === id) || {}).c || (id.startsWith('td:') ? id.includes('/') ? 'Forex' : 'Stocks' : id.includes(':') ? 'Stocks' : 'Crypto'); return ({Crypto: 'crypto', Forex: 'forex', Indices: 'index', Commodities: 'commodity'})[c] || 'stock'; };
+let lastGood = null, pollT = null, retry = 5000;
+async function tickFor(id, B) {
+  const k = Src.kind(id), px = B[B.length - 1].close;
+  if (k === 'binance') try { const r = await (await fetch('https://data-api.binance.vision/api/v3/exchangeInfo?symbol=' + id)).json(), q = r.symbols[0]; return {tick: +q.filters.find(f => f.filterType === 'PRICE_FILTER').tickSize, quote: q.quoteAsset}; } catch {}
+  if (k === 'td') { let d = 2; for (const b of B.slice(-60)) d = Math.max(d, (String(b.close).split('.')[1] || '').length); return {tick: px > 20 && !id.includes('/') ? .01 : +(10 ** -Math.min(6, d)).toFixed(6), quote: B.quote || 'USD'}; }
+  const sz = (symbols.find(x => x.id === id) || {}).sz ?? 2; return {tick: +Math.max(10 ** (sz - 6), 10 ** (Math.floor(Math.log10(px)) - 4)).toFixed(8), quote: 'USD'};
+}
 const start = (t, tf) => { if (tf === 'M') { const d = new Date(t); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1); } if (tf === 'W') return Math.floor((t - 3456e5) / 6048e5) * 6048e5 + 3456e5; return Math.floor(t / tfMs(tf)) * tfMs(tf); };
 const group = (B, tf) => { const o = []; for (const b of B) { const t = start(b.openTime, tf), p = o[o.length - 1]; if (p && p.openTime === t) { p.high = Math.max(p.high, b.high); p.low = Math.min(p.low, b.low); p.close = b.close; p.volume += b.volume; } else o.push({...b, openTime: t, closeTime: t + tfMs(tf)}); } return o; };
 const note = m => { $('note').textContent = m || ''; $('note').hidden = !m; };
 const fromSet = d => { baseTf = d.tf; if (tfMs(S.tf) < tfMs(d.tf)) S.tf = d.tf; const raw = d.bars.map(k => ({openTime: k[0], open: k[1], high: k[2], low: k[3], close: k[4], volume: k[5] || 0, closeTime: k[0] + tfMs(d.tf)})); const mn = Math.min(...raw.slice(-200).map(b => b.close)); info = {tick: d.tick || (mn > 10 ? .01 : mn > .1 ? .0001 : 1e-6), quote: ''}; return S.tf === d.tf ? raw : group(raw, S.tf); };
-async function load() {
-  const no = ++loadNo; if (ws) { ws.onclose = null; ws.close(); ws = null; } hover = null;
-  const own = sets.find(d => d.id === S.symbol); let B, liveNow = !own; const {symbol, tf} = S;
-  $('sym').textContent = symbol; note('');
+async function load(keepView) {
+  const no = ++loadNo; clearInterval(pollT); if (ws) { ws.onclose = null; ws.close(); ws = null; } hover = null; if (keepView !== true) { D.cancel(); D.tool = null; D.host.state(); retry = 5000; }
+  const own = sets.find(d => d.id === S.symbol); let B, liveNow = !own, sample = false; const {symbol, tf} = S, view = keepView === true && bars.length ? chart.timeScale().getVisibleLogicalRange() : null, had = bars.length;
+  $('symn').textContent = Src.label(symbol); $('syms').textContent = Src.from(symbol, own); note('');
   if (own) B = fromSet(own);
-  else try {
-    const [k, x] = await Promise.all([get(`klines?symbol=${symbol}&interval=${BIN[tf]}&limit=1000`), get(`exchangeInfo?symbol=${symbol}`)]); if (no !== loadNo) return;
-    const older = k.length === 1000 ? await get(`klines?symbol=${symbol}&interval=${BIN[tf]}&limit=1000&endTime=${k[0][0] - 1}`).catch(() => []) : [];
-    B = older.concat(k).map(toBar); const q = x.symbols[0]; info = {tick: +(q.filters.find(f => f.filterType === 'PRICE_FILTER') || {tickSize: .01}).tickSize, quote: q.quoteAsset};
-  } catch (e) {
+  else try { B = await Src.bars(symbol, tf, {limit: 2000, key: tdKey}); if (no !== loadNo) return; if (!B.length) throw Object.assign(new Error('No price history for ' + Src.label(symbol) + '.'), {status: 400}); info = await tickFor(symbol, B); }
+  catch (e) {
     if (no !== loadNo) return;
-    if (e.status === 400) { toast(symbol + ' is not on Binance. Showing BTCUSDT.'); S.symbol = 'BTCUSDT'; return load(); }
-    liveNow = false; const d = await (await fetch('data/sample.json')).json(); S.symbol = 'BTCUSDT'; $('sym').textContent = 'BTCUSDT'; if (tfMs(S.tf) < 36e5) S.tf = '60';
+    if (e.status && lastGood && lastGood !== symbol + '|' + tf) { toast(e.message); [S.symbol, S.tf] = lastGood.split('|'); return load(); }
+    if (symbol !== 'BTCUSDT') { toast(e.message); S.symbol = 'BTCUSDT'; return load(); }
+    liveNow = false; sample = true; const d = await (await fetch('data/sample.json')).json(); if (tfMs(S.tf) < 36e5) S.tf = '60';
     B = fromSet({tf: '60', bars: d, tick: .01}); note('Live prices are not reachable here. This is a saved BTCUSDT sample ending ' + new Date(d[d.length - 1][0]).toLocaleString(undefined, {dateStyle: 'medium', timeStyle: 'short'}) + '.');
   }
-  if (no !== loadNo) return; live = liveNow; bars = B; Object.keys(V).forEach(drop);
+  if (no !== loadNo) return; const same = D.symbol === S.symbol; live = liveNow; bars = B; if (!sample) lastGood = S.symbol + '|' + S.tf; Object.keys(V).forEach(drop);
   candles.applyOptions({priceFormat: {type: 'price', precision: decimals(info.tick), minMove: info.tick}});
-  drawCandles(); chart.timeScale().setVisibleLogicalRange({from: bars.length - 70, to: bars.length + 5}); chart.priceScale('right').applyOptions({autoScale: true}); tfbar(); legend(); saveS();
+  drawCandles();
+  if (same) D.data(bars, tfMs(S.tf)); else { const mine = await kvGet('draw:' + S.symbol); if (no !== loadNo) return; D.symbol = S.symbol; D.load(mine || [], bars, tfMs(S.tf)); if (S.layout && lay()?.symbol !== S.symbol) S.layout = null; }
+  chart.timeScale().setVisibleLogicalRange(view ? {from: view.from + bars.length - had, to: view.to + bars.length - had} : {from: bars.length - 70, to: bars.length + 5}); if (!view) { S.scale.auto = true; applyScale(); } tfbar(); legend(); if (!sample) saveS();
   if (live) stream(no); await runAll();
 }
-function stream(no) {
-  try { ws = new WebSocket(`wss://data-stream.binance.vision/ws/${S.symbol.toLowerCase()}@kline_${BIN[S.tf]}`); } catch { return; }
-  ws.onmessage = e => { if (no !== loadNo) return; const k = JSON.parse(e.data).k; if (!k) return; const b = {openTime: k.t, open: +k.o, high: +k.h, low: +k.l, close: +k.c, volume: +k.v, closeTime: k.T + 1}, last = bars[bars.length - 1];
-    if (b.openTime < last.openTime) return; if (b.openTime > last.openTime + tfMs(S.tf) * 1.9 && S.tf !== 'M') return void load();
-    bars = b.openTime === last.openTime ? [...bars.slice(0, -1), b] : [...bars, b];
-    candles.update({time: b.openTime / 1000, open: b.open, high: b.high, low: b.low, close: b.close}); if (hover === null) values(); tickRun(); };
-  ws.onclose = () => { if (no === loadNo) setTimeout(() => { if (no === loadNo && !document.hidden) load(); }, 5000); };
+function onBar(b) {
+  const last = bars[bars.length - 1]; if (b.openTime < last.openTime) return;
+  bars = b.openTime === last.openTime ? [...bars.slice(0, -1), b] : [...bars, b]; candles.update({time: b.openTime / 1000, open: b.open, high: b.high, low: b.low, close: b.close}); D.data(bars, tfMs(S.tf)); if (hover === null) values(); tickRun();
 }
-document.addEventListener('visibilitychange', () => { if (!document.hidden && live && bars.length && (!ws || ws.readyState > 1)) load(); });
+function stream(no) {
+  const k = Src.kind(S.symbol), gap = t => t > bars[bars.length - 1].openTime + tfMs(S.tf) * 1.9 && S.tf !== 'M' && k === 'binance';
+  // Twelve Data has no free live feed, so the last bars are fetched once a minute while the chart is open.
+  if (k === 'td') { let misses = 0; pollT = setInterval(async () => { if (document.hidden || $('v-chart').hidden || misses > 2) return; try { const n = await Src.bars(S.symbol, S.tf, {limit: 3, key: tdKey}); if (no === loadNo) n.forEach(onBar); misses = 0; } catch (e) { if (no === loadNo && ++misses > 2) note('Live updates stopped: ' + e.message); } }, 60000); return; }
+  try { ws = new WebSocket(k === 'hl' ? 'wss://api.hyperliquid.xyz/ws' : `wss://data-stream.binance.vision/ws/${S.symbol.toLowerCase()}@kline_${Src.BI[S.tf]}`); } catch { return; }
+  if (k === 'hl') { const w = ws; ws.onopen = () => w.send(JSON.stringify({method: 'subscribe', subscription: {type: 'candle', coin: S.symbol, interval: Src.BI[S.tf]}})); pollT = setInterval(() => w.readyState === 1 && w.send('{"method":"ping"}'), 45000); }
+  ws.onmessage = e => { if (no !== loadNo) return; const m = JSON.parse(e.data), c = k === 'hl' ? m.channel === 'candle' && m.data : m.k; if (!c) return; if (gap(c.t)) return void load(true); onBar({openTime: c.t, open: +c.o, high: +c.h, low: +c.l, close: +c.c, volume: +c.v, closeTime: c.T + 1}); };
+  ws.onclose = () => { if (no === loadNo) setTimeout(() => { if (no === loadNo && !document.hidden) load(true); }, retry); retry = Math.min(retry * 2, 120000); };
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && live && bars.length && Src.kind(S.symbol) !== 'td' && (!ws || ws.readyState > 1)) load(true); });
 function tfbar() { $('tfs').replaceChildren(...TFS.map(([t, n]) => { const b = el('button', {textContent: n}); b.setAttribute('aria-pressed', t === S.tf); b.disabled = !live && tfMs(t) < tfMs(baseTf); if (b.disabled) b.style.opacity = .35; b.onclick = () => { S.tf = t; load(); }; return b; })); }
 
 /* ---------- sheets ---------- */
@@ -204,13 +225,29 @@ const sheet = (title, ...kids) => { $('st').textContent = title; $('sb').replace
 const shut = () => $('sheet').open && $('sheet').close();
 $('sx').onclick = shut; $('sheet').onclick = e => { if (e.target === $('sheet')) shut(); };
 const btn = (t, f, c = '') => { const b = el('button', {textContent: t, className: c}); b.onclick = f; return b; };
+let symCat = 'Favourites', symT;
 $('sym').onclick = () => {
-  const i = el('input', {id: 'q', placeholder: 'Binance pair, such as ETHUSDT', autocapitalize: 'characters', autocomplete: 'off'}), go = s => { s = s.trim().toUpperCase().replace(/[^A-Z0-9._-]/g, ''); if (!s) return; S.symbol = s; shut(); load(); };
-  i.onkeydown = e => { if (e.key === 'Enter') go(i.value); };
-  sheet('Symbol', el('div', {className: 'row'}, i, btn('Open', () => go(i.value), 'go')), el('div', {className: 'g'}, ...['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'EURUSDT'].map(s => btn(s, () => go(s)))),
-    ...(sets.length ? [el('b', {textContent: 'Your data'})] : []), ...sets.map(d => el('div', {className: 'row'}, Object.assign(btn(d.id, () => go(d.id)), {style: 'flex:1'}), btn('Delete', () => { sets = sets.filter(x => x !== d); tx('data', 'readwrite', o => o.delete(d.id)); shut(); if (S.symbol === d.id) { S.symbol = 'BTCUSDT'; load(); } }, 'bad'))),
-    el('p', {className: 's', textContent: 'For stocks, forex or futures, import a CSV with time, open, high, low and close columns.'}), btn('Import price CSV', () => pick('.csv,text/csv', csv)));
+  const i = el('input', {id: 'q', type: 'search', placeholder: 'Search: gold, tesla, S&P, SOL…', autocomplete: 'off'}), chips = el('div', {className: 'chips'}), box = el('div'), CATS = ['Favourites', 'All', 'Crypto', 'Stocks', 'Indices', 'Commodities', 'Forex', 'Real shares', 'Your files'];
+  const go = id => { S.symbol = id; shut(); load(); };
+  const row = x => { const on = S.fav.includes(x.id), a = el('button', {}, el('b', {textContent: Src.label(x.id)}), el('small', {textContent: [x.n !== Src.label(x.id) && x.n, x.from || Src.from(x.id)].filter(Boolean).join(', ')})), f = el('button', {className: 'x' + (on ? ' on' : ''), textContent: on ? '★' : '☆', ariaLabel: (on ? 'Remove from' : 'Add to') + ' favourites'}); a.onclick = () => go(x.id); f.onclick = () => { S.fav = on ? S.fav.filter(k => k !== x.id) : [...S.fav, x.id]; saveS(); fill(); }; return el('div', {className: 'li'}, a, f); };
+  const known = id => symbols.find(s => s.id === id) || {id, n: sets.some(d => d.id === id) ? 'Your file' : Src.label(id)};
+  const say = t => el('p', {className: 's', textContent: t, style: 'padding:10px 0'});
+  const real = async () => {
+    const k = el('input', {id: 'tdk', placeholder: 'Paste your Twelve Data key', value: tdKey, autocomplete: 'off', spellcheck: false}), form = [say('Real US shares, ETFs and forex come from Twelve Data. The free plan needs a key and allows 800 requests a day. Other countries, Italy included, need one of their paid plans. The key stays on this phone and is not included in backups.'), el('a', {href: 'https://twelvedata.com/pricing', target: '_blank', rel: 'noopener', textContent: 'Get a free key at twelvedata.com', style: 'color:var(--act)'}), el('div', {className: 'row', style: 'padding:8px 0'}, k, btn('Save key', () => { tdKey = k.value.trim(); put('kv', tdKey, 'tdkey'); toast(tdKey ? 'Key saved' : 'Key removed'); fill(); }, 'go'))];
+    if (!tdKey) return box.replaceChildren(...form); const q = i.value.trim(), foot = btn('Change key', () => box.replaceChildren(...form)); if (q.length < 1) return box.replaceChildren(say('Type a company, ticker or currency pair, such as Apple or EUR/USD.'), foot);
+    box.replaceChildren(say('Searching…')); try { const r = await Src.search(q); if (i.value.trim() !== q || symCat !== 'Real shares') return; box.replaceChildren(...(r.length ? r.sort((a, b) => b.us - a.us).map(x => row({...x, from: x.c + (x.us ? '' : ', paid plan')})) : [say('Nothing found for "' + q + '".')]), foot); } catch (e) { box.replaceChildren(say(e.message)); }
+  };
+  const fill = () => {
+    chips.replaceChildren(...CATS.map(c => { const b = btn(c, () => { symCat = c; fill(); }); b.setAttribute('aria-pressed', c === symCat); return b; })); const q = i.value.trim().toLowerCase();
+    if (symCat === 'Real shares') { clearTimeout(symT); symT = setTimeout(real, q ? 350 : 0); return; }
+    if (symCat === 'Your files') return box.replaceChildren(say('Import a CSV with time, open, high, low and close columns.'), btn('Import price CSV', () => pick('.csv,text/csv', csv), 'go'), ...sets.map(d => { const a = el('button', {}, el('b', {textContent: d.id}), el('small', {textContent: d.bars.length + ' bars'})), x = btn('Delete', () => { sets = sets.filter(z => z !== d); tx('data', 'readwrite', o => o.delete(d.id)); if (S.symbol === d.id) { S.symbol = 'BTCUSDT'; load(); } fill(); }, 'bad'); a.onclick = () => go(d.id); return el('div', {className: 'li'}, a, x); }));
+    let L = symCat === 'Favourites' && !q ? S.fav.map(known) : symbols.filter(x => (symCat === 'All' || symCat === 'Favourites' || x.c === symCat) && (x.id + ' ' + x.n).toLowerCase().replace(/ \/ /g, '').includes(q.replace(/[\s/]+/g, m => m.includes('/') ? '' : ' ')));
+    if (q) { const rank = x => { const k = Src.label(x.id).toLowerCase(); return k === q || k === q + 'usdt' ? 0 : k.startsWith(q) ? (k.endsWith('usdt') || x.id.includes(':') ? 1 : 2) : x.n.toLowerCase().startsWith(q) ? 1 : 3; }; L = [...L].sort((a, b) => rank(a) - rank(b)); } else if (symCat === 'Crypto' || symCat === 'All') L = [...L].sort((a, b) => /USDT$/.test(b.id) - /USDT$/.test(a.id));
+    const n = L.length; box.replaceChildren(...L.slice(0, 80).map(row), ...(n > 80 ? [say(`Showing 80 of ${n}. Type to narrow it down.`)] : []), ...(n ? [] : [say(symbols.length ? 'Nothing found here. For US shares and ETFs, try Real shares.' : 'The symbol list could not be loaded. Check your connection.')]), ...(['Stocks', 'Indices', 'Commodities', 'Forex'].includes(symCat) ? [say('These are perpetual contracts that trade day and night. They follow the real price closely but are not the exchange listing.')] : []));
+  };
+  i.oninput = fill; fill(); sheet('Symbols', i, chips, box); if (!symbols.length) loadSymbols().then(() => $('sheet').open && $('st').textContent === 'Symbols' && fill());
 };
+async function loadSymbols() { try { const l = await Src.list(); if (l.length) { symbols = l; put('kv', {at: Date.now(), l}, 'symbols'); } } catch {} }
 function csv(files) { for (const f of files) f.text().then(t => {
   const L = t.trim().split(/\r?\n/), sep = [';', '\t', ','].find(c => L[0].includes(c)) || ',', H = L[0].toLowerCase().split(sep).map(s => s.replace(/["<>\s]/g, '')), at = (...n) => H.findIndex(h => n.some(k => h === k || h.startsWith(k)));
   const c = [at('time', 'date', 'open_time', 'timestamp'), H.indexOf('open'), at('high'), at('low'), at('close'), at('vol')], tcol = H[c[0]] === 'date' ? H.indexOf('time') : -1; if (c.slice(0, 5).some(x => x < 0)) return toast('This file needs time, open, high, low and close columns.');
@@ -219,30 +256,120 @@ function csv(files) { for (const f of files) f.text().then(t => {
   const m = new Map(); let bad = 0; for (const l of L.slice(1)) { const x = l.split(sep), k = [T(x[c[0]] + (tcol > 0 ? ' ' + x[tcol] : '')), ...c.slice(1, 5).map(i => num(x[i])), c[5] < 0 ? 0 : num(x[c[5]]) || 0]; k.every(Number.isFinite) ? m.set(k[0], k) : bad++; }
   const R = [...m.values()].sort((a, b) => a[0] - b[0]).slice(-5000); if (R.length < 20) return toast('Only ' + R.length + ' usable rows found. Dates must start with the year, such as 2026-12-24.');
   const g = R.slice(1).map((k, i) => k[0] - R[i][0]).sort((a, b) => a - b), d = g[g.length >> 1], tf = TFS.map(x => x[0]).reduce((a, b) => Math.abs(tfMs(b) - d) < Math.abs(tfMs(a) - d) ? b : a);
-  const id = f.name.replace(/\.[^.]+$/, '').toUpperCase().replace(/[^A-Z0-9._-]/g, '').slice(0, 24) || 'DATA', rec = {id, tf, bars: R}; sets = sets.filter(x => x.id !== id).concat(rec); put('data', rec); S.symbol = id; S.tf = tf; shut(); toast(`${R.length} bars loaded` + (bad ? `, ${bad} rows skipped` : '')); load(); }); }
+  const id = 'FILE-' + f.name.replace(/\.[^.]+$/, '').toUpperCase().replace(/[^A-Z0-9._-]/g, '').slice(0, 24) || 'DATA', rec = {id, tf, bars: R}; sets = sets.filter(x => x.id !== id).concat(rec); put('data', rec); S.symbol = id; S.tf = tf; shut(); toast(`${R.length} bars loaded` + (bad ? `, ${bad} rows skipped` : '')); load(); }); }
 let onpick; const pick = (accept, f) => { $('file').accept = accept; $('file').value = ''; onpick = f; $('file').click(); }; $('file').onchange = e => { if (e.target.files.length) onpick([...e.target.files]); };
 
 const addLayer = s => { S.layers.push({id: uid(), sid: s.id, inputs: {}, on: true}); saveS(); return S.layers[S.layers.length - 1]; };
 const removeLayer = l => { S.layers = S.layers.filter(x => x !== l); drop(l.id); saveS(); drawCandles(); legend(); };
 $('addb').onclick = () => { const f = el('input', {id: 'aq', type: 'search', placeholder: 'Search your scripts'}), box = el('div', {style: 'display:grid;gap:6px'}); const fill = () => box.replaceChildren(...scripts.filter(s => s.name.toLowerCase().includes(f.value.toLowerCase())).map(s => btn(s.name, async () => { shut(); const l = addLayer(s); legend(); await runLayer(l); drawCandles(); legend(); if (l.err) toast('This script has an error. Tap its name to see it.'); }))); f.oninput = fill; fill(); sheet('Add script', f, box); };
-async function layerSheet(l) {
-  const s = byId(l.sid), acts = el('div', {className: 'g'}, btn(l.on === false ? 'Show' : 'Hide', () => { l.on = l.on === false; if (V[l.id]) show(l, V[l.id].R); drawCandles(); legend(); saveS(); shut(); }), btn('Edit code', () => { shut(); openScript(s.id); }), btn('Remove', () => { shut(); removeLayer(l); }, 'bad'));
-  const kids = [acts]; if (l.err) kids.unshift(el('p', {className: 'dn', textContent: l.err})); const v = V[l.id]; for (const w of v?.R.warnings || []) kids.push(el('p', {className: 's', textContent: w}));
-  sheet(s.name, ...kids); let m; try { m = await call({op: 'meta', code: s.code}); } catch { return; }
-  if (!m.inputs.length) return; const f = el('div', {style: 'display:grid;gap:10px'}); let grp;
-  for (const i of m.inputs) {
-    if (i.group && i.group !== grp) f.append(el('b', {textContent: grp = i.group})); const val = l.inputs[i.varId] ?? i.defval, num = i.type === 'int' || i.type === 'float' || i.type === 'price'; let e;
-    if (i.options?.length) { e = el('select', {}, ...i.options.map(o => el('option', {value: String(o), textContent: String(o)}))); e.value = String(val); }
-    else if (i.type === 'bool') e = el('input', {type: 'checkbox', checked: !!val});
-    else if (i.type === 'color') e = el('input', {type: 'color', value: String(val).slice(0, 7).toLowerCase()});
-    else if (i.type === 'timeframe') { e = el('select', {}, ...[['', 'Chart'], ...TFS].map(o => el('option', {value: o[0], textContent: o[1]}))); if (![...e.options].some(o => o.value === String(val))) e.append(el('option', {value: val, textContent: val})); e.value = String(val); }
-    else e = el('input', {type: num ? 'number' : 'text', inputMode: num ? 'decimal' : 'text', step: i.type === 'int' ? 1 : 'any', value: val ?? ''});
-    e.id = 'in-' + i.varId; if (i.minval !== undefined) e.min = i.minval; if (i.maxval !== undefined) e.max = i.maxval;
-    e.onchange = async () => { let x = i.type === 'bool' ? e.checked : i.type === 'color' ? e.value + String(val).slice(7) : num || typeof i.defval === 'number' ? +e.value : e.value; if (num) { if (!Number.isFinite(x) || e.value === '') x = i.defval; if (i.minval !== undefined) x = Math.max(i.minval, x); if (i.maxval !== undefined) x = Math.min(i.maxval, x); if (i.type === 'int') x = Math.round(x); e.value = x; } l.inputs[i.varId] = x; saveS(); await runLayer(l); drawCandles(); legend(); if (l.err) toast(l.err); };
-    f.append(el('label', {className: i.type === 'bool' ? 'ck' : ''}, el('span', {textContent: i.title || i.varId}), e));
+const colorField = (name, v, f) => { let c = hexa(v) || '#2962FFFF'; const i = el('input', {type: 'color', value: c.slice(0, 7).toLowerCase(), ariaLabel: name + ' colour'}), r = el('input', {type: 'range', min: 0, max: 100, value: Math.round(parseInt(c.slice(7), 16) / 2.55), ariaLabel: name + ' opacity'}), o = el('span', {textContent: r.value + '%'}); const go = () => { c = i.value.toUpperCase() + Math.round(r.value * 2.55).toString(16).padStart(2, '0').toUpperCase(); o.textContent = r.value + '%'; f(c); }; i.oninput = r.oninput = go; return el('div', {className: 'cf'}, i, r, o); };
+const choice = (id, opts, v, f) => { const e = el('select', {id}, ...opts.map(([k, t]) => el('option', {value: k, textContent: t}))); if (![...e.options].some(o => o.value === String(v))) e.append(el('option', {value: v, textContent: v})); e.value = String(v); e.onchange = () => f(e.value); return e; };
+const lab = (t, e, ck) => el('label', {className: ck ? 'ck' : ''}, el('span', {textContent: t}), e);
+const tick = (id, v, f) => { const e = el('input', {type: 'checkbox', id, checked: v}); e.onchange = () => f(e.checked); return e; };
+let tabWas = 'Inputs', rerunT;
+async function layerSheet(l, tab = tabWas) {
+  const s = byId(l.sid), v = V[l.id], pane = el('div', {className: 'pane'}), tabs = el('div', {className: 'tabs', role: 'tablist'});
+  const redraw = () => { if (V[l.id]) show(l, V[l.id].raw); drawCandles(); legend(); saveS(); }, rerun = () => { saveS(); clearTimeout(rerunT); rerunT = setTimeout(async () => { await runLayer(l); drawCandles(); legend(); if (l.err) toast(l.err); }, 120); };
+  sheet(s.name, ...(l.err ? [el('p', {className: 'dn', textContent: l.err})] : []), ...(v?.R.warnings || []).map(w => el('p', {className: 's', textContent: w})), tabs, pane, el('div', {className: 'g'}, btn(l.on === false ? 'Show' : 'Hide', () => { l.on = l.on === false; redraw(); shut(); }), btn('Edit code', () => { shut(); openScript(s.id); }), btn('Duplicate', () => { const n = JSON.parse(JSON.stringify(l)); n.id = uid(); S.layers.push(n); saveS(); shut(); runLayer(n).then(() => { drawCandles(); legend(); }); }), btn('Remove', () => { shut(); removeLayer(l); }, 'bad')));
+  let m = null; try { m = await call({op: 'meta', code: s.code}); } catch {} if (!$('sheet').open || $('st').textContent !== s.name) return;
+  const T = {Inputs: inputs, ...(m?.props ? {Properties: props} : {}), Style: style, Visibility: visible}; if (!T[tab]) tab = 'Inputs';
+  const open = t => { tabWas = t; tabs.replaceChildren(...Object.keys(T).map(k => { const b = btn(k, () => open(k)); b.setAttribute('role', 'tab'); b.setAttribute('aria-selected', k === t); return b; })); pane.replaceChildren(...T[t]()); }; open(tab);
+  function inputs() {
+    if (!m) return [el('p', {textContent: 'Fix the script error to change its inputs.'})]; if (!m.inputs.length) return [el('p', {className: 's', textContent: 'This script has no inputs.'})]; const out = []; let grp;
+    for (const i of m.inputs) {
+      if (i.group && i.group !== grp) out.push(el('b', {textContent: grp = i.group})); const val = l.inputs[i.varId] ?? i.defval, num = ['int', 'float', 'price'].includes(i.type), id = 'in-' + i.varId, set = x => { l.inputs[i.varId] = x; rerun(); }; let e;
+      if (i.type === 'color') { out.push(el('div', {style: 'display:grid;gap:4px;font-size:14px'}, el('span', {textContent: i.title || i.varId}), colorField(i.title || i.varId, val, set))); continue; }
+      if (i.type === 'bool') e = tick(id, !!val, set);
+      else if (i.options?.length) e = choice(id, i.options.map(o => [String(o), String(o)]), val, x => set(typeof i.defval === 'number' ? +x : x));
+      else if (i.type === 'timeframe') e = choice(id, [['', 'Same as chart'], ...TFS], val, set);
+      else if (i.type === 'time') { const d = new Date(+val - new Date(+val).getTimezoneOffset() * 6e4); e = el('input', {id, type: 'datetime-local', value: Number.isFinite(+d) ? d.toISOString().slice(0, 16) : ''}); e.onchange = () => e.value && set(+new Date(e.value)); }
+      else if (i.type === 'text_area' || i.type === 'textarea') { e = el('textarea', {id, className: 'ta', value: val ?? ''}); e.onchange = () => set(e.value); }
+      else { e = el('input', {id, type: num ? 'number' : 'text', inputMode: num ? 'decimal' : 'text', step: i.type === 'int' ? 1 : i.step || 'any', value: val ?? ''}); e.onchange = () => { let x = e.value; if (num) { x = +x; if (e.value === '' || !Number.isFinite(x)) x = i.defval; if (i.minval !== undefined) x = Math.max(i.minval, x); if (i.maxval !== undefined) x = Math.min(i.maxval, x); if (i.type === 'int') x = Math.round(x); e.value = x; } set(x); }; }
+      out.push(lab(i.title || i.varId, e, i.type === 'bool')); if (i.tooltip) out.push(el('small', {textContent: i.tooltip}));
+    }
+    return [...out, btn('Reset inputs', () => { l.inputs = {}; rerun(); open('Inputs'); })];
   }
-  if ($('sheet').open && $('st').textContent === s.name) $('sb').append(f, btn('Reset settings', async () => { l.inputs = {}; saveS(); shut(); await runLayer(l); drawCandles(); legend(); }));
+  function props() {
+    const P = {...m.props, ...l.props}, set = (k, x) => { (l.props ||= {})[k] = x; rerun(); }, n = (k, t, min = 0) => { const e = el('input', {id: 'pr-' + k, type: 'number', inputMode: 'decimal', step: 'any', min, value: P[k] ?? 0}); e.onchange = () => { const x = Math.max(min, +e.value || 0); e.value = x; set(k, x); }; return lab(t, e); };
+    return [n('initial_capital', 'Initial capital', 1), lab('Order size type', choice('pr-qt', [['fixed', 'Contracts or units'], ['cash', 'Cash amount'], ['percent_of_equity', 'Percent of equity']], P.default_qty_type, x => set('default_qty_type', x))), n('default_qty_value', 'Order size'), n('pyramiding', 'Extra entries in the same direction'), lab('Commission type', choice('pr-ct', [['percent', 'Percent'], ['cash_per_order', 'Cash per order'], ['cash_per_contract', 'Cash per contract']], P.commission_type, x => set('commission_type', x))), n('commission_value', 'Commission'), n('slippage', 'Slippage in ticks'), n('margin_long', 'Margin for longs, %'), n('margin_short', 'Margin for shorts, %'), lab('Fill orders on bar close', tick('pr-cl', !!P.process_orders_on_close, x => set('process_orders_on_close', x)), true), el('small', {textContent: 'A size set inside the code with qty overrides the order size here.'}), btn('Reset properties', () => { l.props = {}; rerun(); open('Properties'); })];
+  }
+  function style() {
+    const raw = V[l.id]?.raw; if (!raw) return [el('p', {textContent: 'Style appears once the script runs without errors.'})]; const out = [], D0 = raw.draw || {}, names = {hline: 'Level', background: 'Background', fill: 'Fill', barcolor: 'Bar colour', shape: 'Shape', char: 'Character'}; let k = 0;
+    for (const p of raw.plots) {
+      const kind = kindOf(p); if (p.o.display === 'none') continue; k++; const st = () => (l.style ||= {})[p.key] ||= {}, cur = l.style?.[p.key] || {}, up = (a, x) => { st()[a] = x; redraw(); }, id = 'st' + k;
+      const seen = new Set(), add = o => { for (const q of ['color', 'textcolor', 'wickcolor', 'bordercolor', 'top_color', 'bottom_color']) { const c = o && hexa(o[q]); if (c) seen.add(c); } }; if (p.same) add(p.po); else for (const o of p.po) { add(o); if (seen.size > 12) break; } if (!seen.size) add(p.o); if (!seen.size && kind === 'hline') seen.add('#787B86FF');
+      const nm = p.title && !/^#?\d+$/.test(p.title) ? p.title : (names[kind] || 'Plot') + ' ' + k, it = el('div', {className: 'item'}, el('label', {className: 'ck'}, el('b', {textContent: nm}), tick(id, !cur.hide, x => up('hide', !x))));
+      if (seen.size > 12) it.append(el('small', {textContent: 'The script sets too many colours here to edit one by one.'})); else for (const c of seen) it.append(colorField(nm, cur.map?.[c] || c, x => { (st().map ||= {})[c] = x; redraw(); }));
+      const ln = ['line', 'linebr', 'stepline', 'stepline_diamond', 'histogram', 'columns', 'area', 'areabr', 'circles', 'cross'];
+      if (ln.includes(kind) || kind === 'hline') it.append(el('div', {className: 'g'}, lab('Thickness', choice(id + 'w', [1, 2, 3, 4, 5, 6].map(x => [x, x + ' px']), cur.w || p.o.linewidth || 1, x => up('w', +x))), kind === 'hline' ? lab('Line', choice(id + 's', [['solid', 'Solid'], ['dashed', 'Dashed'], ['dotted', 'Dotted']], cur.style || p.o.linestyle || 'solid', x => up('style', x))) : lab('Type', choice(id + 's', [['line', 'Line'], ['linebr', 'Line with breaks'], ['stepline', 'Step line'], ['histogram', 'Histogram'], ['columns', 'Columns'], ['area', 'Area'], ['circles', 'Circles'], ['cross', 'Crosses']], cur.style || kind, x => up('style', x)))));
+      out.push(it);
+    }
+    if (['lines', 'boxes', 'labels', 'polylines', 'linefills'].some(q => D0[q]?.length)) out.push(lab('Lines, boxes and labels', tick('stdraw', !l.style?._draw?.hide, x => { (l.style ||= {})._draw = {hide: !x}; redraw(); }), true));
+    if (D0.tables?.length) out.push(lab('Tables', tick('sttab', !l.style?._table?.hide, x => { (l.style ||= {})._table = {hide: !x}; redraw(); }), true));
+    out.push(lab('Values next to the name', tick('stval', l.vals !== false, x => { l.vals = x; redraw(); }), true), lab('Labels on the price scale', tick('sttag', l.tags !== false, x => { l.tags = x; redraw(); }), true), btn('Reset style', () => { l.style = {}; delete l.vals; delete l.tags; redraw(); open('Style'); })); return out;
+  }
+  function visible() { const set = f => { l.vis = {}; for (const [t] of TFS) if (!f(t)) l.vis[t] = false; redraw(); open('Visibility'); }; return [el('p', {className: 's', textContent: 'Choose the timeframes this script appears on.'}), el('div', {className: 'g'}, ...TFS.map(([t, n]) => lab(n, tick('vi' + t, l.vis?.[t] !== false, x => { (l.vis ||= {})[t] = x; redraw(); }), true))), el('div', {className: 'g'}, btn('All timeframes', () => set(() => true)), btn('Only this one', () => set(t => t === S.tf)))]; }
 }
+
+/* ---------- price scale: automatic, locked ratio, logarithmic ---------- */
+const PS = () => chart.priceScale('right'); let ratio = null, lastBs = 0;
+function applyScale() { PS().applyOptions({mode: S.scale.log ? 1 : 0}); PS().setAutoScale ? PS().setAutoScale(S.scale.auto !== false) : PS().applyOptions({autoScale: S.scale.auto !== false}); scaleBar(); }
+function scaleBar() { const s = S.scale; $('sauto').textContent = s.auto !== false ? 'Auto' : 'Manual'; $('sauto').setAttribute('aria-pressed', s.auto !== false); $('slock').setAttribute('aria-pressed', !!s.lock); $('slog').setAttribute('aria-pressed', !!s.log); }
+const readRatio = () => { const r = PS().getVisibleRange?.(); lastBs = D.sp(); ratio = r ? (r.to - r.from) / D.H() * lastBs : null; };
+$('sauto').onclick = () => { S.scale.auto = S.scale.auto === false; if (S.scale.auto) S.scale.lock = false; applyScale(); saveS(); toast(S.scale.auto ? 'Automatic: the price scale fits the visible bars' : 'Manual: drag the chart freely, or drag the price scale to stretch the bars'); };
+$('slog').onclick = () => { S.scale.log = !S.scale.log; if (S.scale.log) S.scale.lock = false; applyScale(); saveS(); };
+$('slock').onclick = () => { const s = S.scale; s.lock = !s.lock; if (s.lock) { s.auto = false; s.log = false; applyScale(); setTimeout(readRatio, 60); toast('Locked: zooming keeps the shape of the bars'); } else scaleBar(); saveS(); };
+chart.timeScale().subscribeVisibleLogicalRangeChange(() => { if (!S.scale.lock || !ratio) return; const bs = D.sp(); if (Math.abs(bs / lastBs - 1) < .002) return; const r = PS().getVisibleRange(); if (!r) return; const mid = (r.from + r.to) / 2, half = ratio * D.H() / bs / 2; lastBs = bs; PS().setVisibleRange({from: mid - half, to: mid + half}); });
+setInterval(() => { if ($('v-chart').hidden || !bars.length) return; const a = PS().options().autoScale; if (a !== (S.scale.auto !== false)) { S.scale.auto = a; scaleBar(); saveS(); } if (S.scale.lock && Math.abs(D.sp() / lastBs - 1) < .002) readRatio(); }, 400);
+
+/* ---------- drawings ---------- */
+const kvGet = k => tx('kv', 'readonly', o => o.get(k)).catch(() => undefined);
+const D = new Drawings({price: v => { const d = decimals(info.tick); return v.toLocaleString(undefined, {minimumFractionDigits: d, maximumFractionDigits: d}); }, changed: () => put('kv', D.list, 'draw:' + D.symbol), state: () => drawBar(), edit: d => drawSheet(d)});
+candles.attachPrimitive(D); D.bind($('chart'));
+const nameOfTool = t => TOOLS.find(x => x[0] === t)[1], svg = p => { const e = el('span'); e.innerHTML = `<svg viewBox="0 0 24 24"><path d="${p}"/></svg>`; return e.firstChild; };
+function drawBar() {
+  try { chart.clearCrosshairPosition(); hover = null; if (bars.length) values(); } catch {}
+  const b = $('dbar'), d = D.sel; b.hidden = !(D.tool || d); $('bar').hidden = !b.hidden;
+  if (D.tool) b.replaceChildren(el('span', {textContent: D.live ? 'Tap or drag to the second point' : ONE.includes(D.tool) ? 'Tap the chart: ' + nameOfTool(D.tool).toLowerCase() : D.tool === 'brush' ? 'Draw with your finger' : 'Drag on the chart: ' + nameOfTool(D.tool).toLowerCase()}), btn(D.keep ? 'Done' : 'Cancel', () => D.setTool(null)));
+  else if (d) b.replaceChildren(btn('Settings', () => drawSheet(d), 'go'), btn('Done', () => D.pick(null)), btn('Delete', () => D.remove(d), 'bad'), btn('Undo', () => D.back()), btn(d.lock ? 'Unlock' : 'Lock', () => { D.snap(); d.lock = !d.lock; D.saved(); }), btn('Copy', () => D.copy(d)));
+}
+$('drawb').onclick = () => {
+  const n = D.list.length, tog = (t, k, f) => lab(t, tick('dr-' + k, D[k], x => { D[k] = x; f?.(); }), true);
+  sheet('Draw', el('div', {className: 'tools'}, ...TOOLS.map(([t, name, p]) => { const b = el('button', {}, svg(p), name); b.onclick = () => { shut(); D.setTool(t); }; return b; })),
+    el('div', {className: 'g'}, btn('Undo', () => D.back()), btn('Redo', () => D.again())), tog('Magnet: snap to open, high, low and close', 'magnet'), tog('Keep the tool active after drawing', 'keep'), tog('Hide all drawings', 'hidden', () => D.req()),
+    ...(n ? [btn(`List of drawings (${n})`, objects), btn('Delete all drawings', () => { D.snap(); D.list = []; D.sel = null; D.saved(); shut(); toast('Deleted. Draw > Undo brings them back.'); }, 'bad')] : []), el('small', {textContent: 'Drawings save by themselves for each symbol. To move or change one, tap it on the chart.'}));
+};
+function objects() { sheet('Drawings on ' + Src.label(S.symbol), ...D.list.map(d => { const a = el('button', {}, el('b', {textContent: nameOfTool(d.type) + (d.text ? ': ' + d.text.slice(0, 30) : '')}), el('small', {textContent: D.host.price(d.pts[0].p) + ', ' + new Date(d.pts[0].t).toLocaleDateString()})); a.onclick = () => { shut(); D.pick(d); const i = D.idx(d.pts[0].t); chart.timeScale().setVisibleLogicalRange({from: i - 25, to: i + 45}); }; return el('div', {className: 'li'}, a, btn(d.hide ? 'Show' : 'Hide', () => { d.hide = !d.hide; D.saved(); objects(); }), btn('Delete', () => { D.remove(d); D.list.length ? objects() : shut(); }, 'bad')); })); }
+function drawSheet(d) {
+  D.snap(); const set = (k, v) => { d[k] = v; if (['color', 'w', 'dash', 'op'].includes(k)) D.last[k] = v; D.req(); D.host.changed(); }, k = d.type, out = [], pos = k === 'long' || k === 'short';
+  if (k === 'text') { const t = el('textarea', {id: 'dt', className: 'ta', value: d.text}); t.oninput = () => set('text', t.value); out.push(lab('Text', t), lab('Size', choice('dz', [12, 14, 16, 20, 26, 34].map(x => [x, x + ' px']), d.size || 16, x => set('size', +x)))); setTimeout(() => { t.focus(); t.select(); }, 60); }
+  if (!pos && k !== 'measure') { const c = el('input', {type: 'color', id: 'dc', value: d.color.slice(0, 7)}); c.oninput = () => set('color', c.value); out.push(lab('Colour', c)); }
+  if (!pos && !['text', 'measure'].includes(k)) out.push(el('div', {className: 'g'}, lab('Thickness', choice('dw', [1, 2, 3, 4, 6].map(x => [x, x + ' px']), d.w, x => set('w', +x))), lab('Line', choice('dd', [['solid', 'Solid'], ['dashed', 'Dashed'], ['dotted', 'Dotted']], d.dash, x => set('dash', x)))));
+  if (['rect', 'channel', 'fib'].includes(k)) { const r = el('input', {type: 'range', id: 'do', min: 0, max: 60, value: d.op}); r.oninput = () => set('op', +r.value); out.push(lab('Fill strength', r)); }
+  if (['trend', 'ray', 'ext', 'arrow', 'hline', 'hray', 'vline', 'rect', 'channel', 'fib'].includes(k)) { const t = el('input', {id: 'dn', value: d.text || '', placeholder: 'Optional'}); t.oninput = () => set('text', t.value); out.push(lab('Label', t)); }
+  if (k !== 'brush' && k !== 'vline') d.pts.forEach((q, i) => { const e = el('input', {type: 'number', id: 'dp' + i, inputMode: 'decimal', step: 'any', value: +q.p.toFixed(decimals(info.tick))}); e.onchange = () => { if (e.value !== '' && Number.isFinite(+e.value)) { q.p = +e.value; set('pts', d.pts); } }; out.push(lab(pos ? ['Entry price', 'Target price', 'Stop price'][i] : d.pts.length > 1 ? `Price at point ${i + 1}` : 'Price', e)); });
+  sheet(nameOfTool(k), ...out, el('div', {className: 'g'}, btn('Delete', () => { shut(); D.remove(d); }, 'bad'), btn('Done', shut, 'go')));
+}
+
+/* ---------- layouts ---------- */
+const lay = () => layouts.find(x => x.id === S.layout), saveL = () => put('kv', layouts, 'layouts'), clone = x => JSON.parse(JSON.stringify(x ?? null));
+const now = () => ({symbol: S.symbol, tf: S.tf, draws: clone(D.list), layers: S.layers.map(({sid, inputs, props, style, vis, on, vals, tags}) => clone({sid, inputs, props, style, vis, on, vals, tags})), scale: clone(S.scale)});
+const core = x => JSON.stringify([x.draws, x.layers]);
+const unsaved = () => { const c = lay(), n = now(); return c ? core(c) !== core(n) : n.draws.length > 0 && !layouts.some(x => x.symbol === n.symbol && core(x) === core(n)); };
+const saveNew = (name, then) => { const L = {id: uid(), name, at: Date.now(), ...now()}; layouts.unshift(L); S.layout = L.id; saveL(); saveS(); toast('Layout saved'); then?.(); };
+const update = () => { Object.assign(lay(), now(), {at: Date.now()}); saveL(); toast('Layout updated'); };
+async function openLayout(L) {
+  const miss = L.layers.filter(x => !byId(x.sid)).length; shut(); Object.keys(V).forEach(drop); S.layers = clone(L.layers).filter(x => byId(x.sid)).map(x => ({...x, id: uid()})); S.symbol = L.symbol; S.tf = L.tf; S.scale = {...L.scale}; S.layout = L.id; await put('kv', clone(L.draws), 'draw:' + L.symbol); D.symbol = null; saveS(); await load(); if (miss) toast(`${miss} script${miss === 1 ? '' : 's'} in this layout no longer exist${miss === 1 ? 's' : ''}`);
+}
+const nameSheet = (title, val, f) => { const i = el('input', {id: 'ln', value: val, autocomplete: 'off'}), go = () => { const n = i.value.trim(); if (n) { shut(); f(n); } }; i.onkeydown = e => { if (e.key === 'Enter') go(); }; sheet(title, lab('Name', i), btn('Save', go, 'go')); setTimeout(() => { i.focus(); i.select(); }, 60); };
+const freshName = () => { const b = Src.label(S.symbol) + ' ' + (TFS.find(t => t[0] === S.tf) || ['', S.tf])[1]; let n = b, i = 2; while (layouts.some(x => x.name === n)) n = b + ' ' + i++; return n; };
+$('layb').onclick = () => {
+  const c = lay(), dirty = unsaved(), f = el('input', {id: 'lq', type: 'search', placeholder: 'Search layouts'}), box = el('div');
+  const ask = L => { if (!unsaved() || c?.id === L.id && !dirty) return openLayout(L); sheet('Save your changes first?', el('p', {textContent: c ? `"${c.name}" has changes that are not saved.` : `Your drawings on ${Src.label(S.symbol)} are not in a layout yet.` + (L.symbol === S.symbol ? ' Opening this layout replaces them.' : '')}), btn('Save, then open', () => { if (c) { update(); openLayout(L); } else saveNew(freshName(), () => openLayout(L)); }, 'go'), btn('Open without saving', () => openLayout(L)), btn('Cancel', shut)); };
+  const row = L => { const n = L.draws.length, k = L.layers.length, a = el('button', {}, el('b', {textContent: L.name + (L.id === S.layout ? ' (open)' : '')}), el('small', {textContent: `${Src.label(L.symbol)} ${(TFS.find(t => t[0] === L.tf) || [])[1] || L.tf}, ${n} drawing${n === 1 ? '' : 's'}, ${k} script${k === 1 ? '' : 's'}, ${new Date(L.at).toLocaleDateString(undefined, {day: 'numeric', month: 'short'})}`})), m = el('button', {className: 'x', textContent: '⋮', ariaLabel: 'More for ' + L.name}); a.onclick = () => ask(L); m.onclick = () => sheet(L.name, btn('Rename', () => nameSheet('Rename layout', L.name, x => { L.name = x; saveL(); })), btn('Duplicate', () => { layouts.unshift({...clone(L), id: uid(), name: L.name + ' copy', at: Date.now()}); saveL(); $('layb').onclick(); }), btn('Delete', () => { layouts = layouts.filter(x => x !== L); if (S.layout === L.id) S.layout = null; saveL(); saveS(); $('layb').onclick(); }, 'bad'), btn('Back', () => $('layb').onclick())); return el('div', {className: 'li'}, a, m); };
+  const fill = () => { const q = f.value.toLowerCase(), M = layouts.filter(L => (L.name + ' ' + Src.label(L.symbol)).toLowerCase().includes(q)), A = M.filter(L => L.symbol === S.symbol), B = M.filter(L => L.symbol !== S.symbol); box.replaceChildren(...(A.length ? [el('b', {textContent: Src.label(S.symbol)}), ...A.map(row)] : []), ...(B.length ? [el('b', {textContent: 'Other symbols', style: 'display:block;margin-top:14px'}), ...B.map(row)] : []), ...(M.length ? [] : [el('p', {className: 's', textContent: layouts.length ? 'No layout matches.' : 'No layouts yet. A layout keeps the symbol, timeframe, drawings, and scripts with their settings.'})])); }; f.oninput = fill; fill();
+  sheet('Layouts', el('p', {className: 's', textContent: c ? `Open: ${c.name}${dirty ? ', with unsaved changes' : ', saved'}` : `Not saved as a layout: ${Src.label(S.symbol)}, ${D.list.length} drawing${D.list.length === 1 ? '' : 's'}`}), el('div', {className: 'g'}, ...(c ? [btn('Save changes', () => { update(); shut(); }, dirty ? 'go' : '')] : []), btn('Save as new', () => nameSheet('Save layout', freshName(), n => saveNew(n)), c ? '' : 'go')), ...(layouts.length > 6 ? [f] : []), box);
+};
 $('testb').onclick = () => {
   const l = S.layers.find(x => V[x.id]?.R.strat), R = V[l.id].R, s = R.strat, n = s.closed.length, m = v => fmt(v) + ' ' + (s.currency && s.currency !== 'NONE' ? s.currency : info.quote);
   const card = (k, v, c = '') => el('div', {}, el('small', {textContent: k}), el('b', {textContent: v, className: c})); let e = s.capital; const eq = [e, ...s.closed.map(t => e += t.profit)], lo = Math.min(...eq), hi = Math.max(...eq);
@@ -264,11 +391,14 @@ function lib() {
     return el('li', {}, o, a, m); }));
 }
 $('find').oninput = lib;
-$('newb').onclick = () => sheet('New script', ...[['Indicator', '//@version=6\nindicator("My indicator", overlay = true)\n\nplot(ta.ema(close, 20), "EMA", color = color.blue)\n'], ['Strategy', '//@version=6\nstrategy("My strategy", overlay = true, initial_capital = 10000, default_qty_type = strategy.percent_of_equity, default_qty_value = 50)\n\nif ta.crossover(ta.sma(close, 10), ta.sma(close, 30))\n    strategy.entry("Long", strategy.long)\nif ta.crossunder(ta.sma(close, 10), ta.sma(close, 30))\n    strategy.close("Long")\n'], ['Blank, to paste code', '']].map(([n, c]) => btn(n, () => { shut(); openScript(make(c ? '' : 'Untitled', c).id); })));
+const newSheet = () => sheet('New script', ...[['Indicator', '//@version=6\nindicator("My indicator", overlay = true)\n\nplot(ta.ema(close, 20), "EMA", color = color.blue)\n'], ['Strategy', '//@version=6\nstrategy("My strategy", overlay = true, initial_capital = 10000, default_qty_type = strategy.percent_of_equity, default_qty_value = 50)\n\nif ta.crossover(ta.sma(close, 10), ta.sma(close, 30))\n    strategy.entry("Long", strategy.long)\nif ta.crossunder(ta.sma(close, 10), ta.sma(close, 30))\n    strategy.close("Long")\n'], ['Blank, to paste code', '']].map(([n, c]) => btn(n, () => { shut(); openScript(make(c ? '' : 'Untitled', c).id); })));
+$('newb').onclick = $('enew').onclick = newSheet;
+$('eopen').onclick = () => { flush(); const f = el('input', {id: 'oq', type: 'search', placeholder: 'Search your scripts'}), box = el('div', {style: 'display:grid;gap:6px'}), fill = () => box.replaceChildren(...[...scripts].sort((a, b) => b.at - a.at).filter(s => s.name.toLowerCase().includes(f.value.toLowerCase())).map(s => btn(s.name + (s === cur ? ' (open)' : ''), () => { shut(); openScript(s.id); }))); f.oninput = fill; fill(); sheet('Open script', f, box); };
+$('ecopy').onclick = () => { if (!cur) return; flush(); openScript(make(cur.name + ' copy', cur.code).id); toast('Copy saved'); };
 const copy = t => navigator.clipboard.writeText(t).then(() => toast('Copied'), () => { const o = el('textarea', {id: 'out', value: t, readOnly: true}); sheet('Copy this text', o); o.select(); });
 async function save(name, text) { try { if (window.claude?.use) { const d = await window.claude.use('downloads'); if (d) { await d.save({filename: name.replace(/\.pine$/, '.txt'), data: text}); return; } } const a = el('a', {href: URL.createObjectURL(new Blob([text], {type: 'text/plain'})), download: name}); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 6e4); } catch { copy(text); } }
-$('expb').onclick = () => { const t = JSON.stringify({app: 'pine-pocket', saved: new Date().toISOString(), scripts: scripts.map(({name, code, at}) => ({name, code, at}))}, null, 1); sheet('Back up all scripts', el('p', {textContent: `One file with all ${scripts.length} scripts. Keep a copy off this phone, because clearing browser data deletes the library.`}), btn('Save file', () => save('pine-pocket-backup.json', t), 'go'), btn('Copy as text', () => copy(t))); };
-$('impb').onclick = () => pick('', async fs => { let n = 0, bad = 0; for (const f of fs) { const t = await f.text(); if (/\.json$/i.test(f.name)) { try { for (const s of JSON.parse(t).scripts) if (typeof s.code === 'string') { if (scripts.some(x => x.name === s.name && x.code === s.code)) continue; make(String(s.name || ''), s.code); n++; } } catch { bad++; } } else { make(f.name.replace(/\.[^.]+$/, ''), t); n++; } } lib(); toast(`${n} script${n === 1 ? '' : 's'} imported` + (bad ? `, ${bad} file${bad === 1 ? '' : 's'} not readable` : '')); });
+$('expb').onclick = async () => { const draws = {}; if (db) for (const k of await tx('kv', 'readonly', o => o.getAllKeys())) if (String(k).startsWith('draw:')) draws[k.slice(5)] = await kvGet(k); if (D.symbol) draws[D.symbol] = D.list; const t = JSON.stringify({app: 'pine-pocket', saved: new Date().toISOString(), scripts: scripts.map(({id, name, code, at}) => ({id, name, code, at})), layouts, drawings: draws}, null, 1); sheet('Back up everything', el('p', {textContent: `One file with all ${scripts.length} scripts, ${layouts.length} layouts and your drawings. Keep a copy off this phone, because clearing browser data deletes the library.`}), btn('Save file', () => save('pine-pocket-backup.json', t), 'go'), btn('Copy as text', () => copy(t))); };
+$('impb').onclick = () => pick('', async fs => { let n = 0, bad = 0; for (const f of fs) { const t = await f.text(); if (/\.json$/i.test(f.name)) { try { const J = JSON.parse(t), ids = {}; for (const s of J.scripts) if (typeof s.code === 'string') { const o = scripts.find(x => x.name === s.name && x.code === s.code); if (o) { ids[s.id] = o.id; continue; } ids[s.id] = make(String(s.name || ''), s.code).id; n++; } for (const L of J.layouts || []) if (L.id && Array.isArray(L.draws) && Array.isArray(L.layers) && !layouts.some(x => x.id === L.id)) layouts.push({...L, layers: L.layers.map(x => ({...x, sid: ids[x.sid] || x.sid}))}); saveL(); for (const k in J.drawings || {}) { const had = k === D.symbol ? D.list : await kvGet('draw:' + k); if (had?.length || !Array.isArray(J.drawings[k])) continue; await put('kv', J.drawings[k], 'draw:' + k); if (k === D.symbol) { D.list = J.drawings[k]; D.req(); } } } catch { bad++; } } else { make(f.name.replace(/\.[^.]+$/, ''), t); n++; } } lib(); toast(`${n} script${n === 1 ? '' : 's'} imported` + (bad ? `, ${bad} file${bad === 1 ? '' : 's'} not readable` : '')); });
 
 /* ---------- editor ---------- */
 let cur = null, badLine = 0, saveT; const code = $('code');
@@ -300,11 +430,11 @@ function go(v) { if (v !== 'edit') flush(); if (v === 'edit' && !cur) { const s 
 for (const b of document.querySelectorAll('nav button')) b.onclick = () => { if (cur && !byId(cur.id)) cur = null; go(b.dataset.v); };
 (async () => {
   tfbar(); go('chart'); db = await openDb(); storeOK = !!db;
-  if (db) { scripts = await tx('scripts', 'readonly', o => o.getAll()) || []; sets = await tx('data', 'readonly', o => o.getAll()) || []; const s = await tx('kv', 'readonly', o => o.get('state')); if (s) S = {...S, ...s}; navigator.storage?.persist?.().catch(() => {}); }
+  if (db) { scripts = await tx('scripts', 'readonly', o => o.getAll()) || []; sets = await tx('data', 'readonly', o => o.getAll()) || []; const s = await kvGet('state'); if (s) S = {...S, ...s}; layouts = await kvGet('layouts') || []; tdKey = await kvGet('tdkey') || ''; const y = await kvGet('symbols'); symbols = y?.l || []; if (!y || Date.now() - y.at > 432e5) setTimeout(loadSymbols, symbols.length ? 4000 : 0); navigator.storage?.persist?.().catch(() => {}); }
   const first = !scripts.length && !(db && await tx('kv', 'readonly', o => o.get('seeded')));
   if (first) { [...STARTERS].reverse().forEach(s => make(s.name, s.code)); S.layers = scripts.slice(0, 2).map(s => ({id: uid(), sid: s.id, inputs: {}, on: true})); put('kv', 1, 'seeded'); }
   S.layers = S.layers.filter(l => byId(l.sid)).map(l => ({...l, busy: false, err: null})); if (!storeOK) toast('This browser blocks storage, so scripts will not be kept. Back them up before closing.');
-  await load();
+  if (!db) loadSymbols(); S.scale ||= {}; await load();
 })();
-if ('serviceWorker' in navigator && location.protocol === 'https:' && !window.claude) navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator && location.protocol === 'https:' && !window.claude) { const had = navigator.serviceWorker.controller; navigator.serviceWorker.register('sw.js').catch(() => {}); navigator.serviceWorker.addEventListener('controllerchange', () => had && toast('Pine Pocket was updated. Close and reopen it to use the new version.')); }
 }

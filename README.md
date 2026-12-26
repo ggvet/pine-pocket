@@ -10,4 +10,4 @@ After changing any file, raise the number at the top of `sw.js`, or phones keep 
 ## Parts and licences
 - PineTS 0.13.2 (`vendor/pinets.js`), AGPL-3.0, https://github.com/LuxAlgo/PineTS. If other people use your copy, you must offer them this app's source under the same terms.
 - Lightweight Charts 5.4.0 (`vendor/charts.js`), Apache-2.0, by TradingView. Keep its logo on the chart.
-- Crypto prices: Binance public market data.
+- Prices: Binance public data (crypto), Hyperliquid perpetuals (stocks, indices, commodities, forex), Twelve Data with your own key (real US shares and forex). See `data.js`.
