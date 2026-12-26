@@ -71,7 +71,7 @@ class DrawLayer {
     const a = Math.max(0, Math.floor(vr.from) - 1), b = Math.min(B.length - 1, Math.ceil(vr.to) + 1);
     g.save();
     if (z === 'bottom') {
-      for (const p of R.bg) for (let i = a; i <= b; i++) { const c = p.c(i); if (c) { g.fillStyle = c; g.fillRect(this.x(i + (p.off || 0)) - sp / 2, 0, sp + .5, H); } }
+      for (const p of R.bg) for (let i = a; i <= b; i++) { const c = p.c(i); if (!c) continue; let j = i; while (j < b && p.c(j + 1) === c) j++; g.fillStyle = c; g.fillRect(this.x(i + (p.off || 0)) - sp / 2, 0, (j - i + 1) * sp, H); i = j; }
       for (const f of R.fills) this.fill(g, f, a, b);
       for (const x of R.linefills) this.linefill(g, x, W);
       for (const x of R.boxes) this.box(g, x, W);
@@ -84,14 +84,19 @@ class DrawLayer {
     }
     g.restore();
   }
+  // Neighbouring bars with one colour are painted as a single shape, so no seams show between them.
   fill(g, f, a, b) {
+    let top = [], bot = [], key = null, paint = null;
+    const flush = () => { if (top.length > 1 && paint) { g.fillStyle = paint; g.beginPath(); top.forEach((q, i) => i ? g.lineTo(...q) : g.moveTo(...q)); for (let i = bot.length - 1; i >= 0; i--) g.lineTo(...bot[i]); g.fill(); } top = []; bot = []; key = null; };
     for (let i = a; i < b; i++) {
-      const v = [f.p[i], f.p[i + 1], f.q[i], f.q[i + 1]]; if (v.some(x => x === null || x === undefined)) continue;
-      const o = f.o(i + 1), x1 = this.x(i), x2 = this.x(i + 1) + .4, y = v.map(k => this.y(k)); if (y.some(k => k === null)) continue;
-      if (o.top_color || o.bottom_color) { const t = this.y(o.top_value), u = this.y(o.bottom_value); if (t === null || u === null) continue; const k = g.createLinearGradient(0, t, 0, u); k.addColorStop(0, o.top_color || 'transparent'); k.addColorStop(1, o.bottom_color || 'transparent'); g.fillStyle = k; }
-      else if (o.color) g.fillStyle = o.color; else continue;
-      g.beginPath(); g.moveTo(x1, y[0]); g.lineTo(x2, y[1]); g.lineTo(x2, y[3]); g.lineTo(x1, y[2]); g.fill();
+      const v = [f.p[i], f.p[i + 1], f.q[i], f.q[i + 1]]; if (v.some(x => x === null || x === undefined)) { flush(); continue; }
+      const o = f.o(i + 1), y = v.map(k => this.y(k)); if (y.some(k => k === null)) { flush(); continue; }
+      const k = [o.color, o.top_color, o.bottom_color, o.top_value, o.bottom_value].join(); if (k !== key) { flush(); key = k; paint = o.color || null;
+        if (o.top_color || o.bottom_color) { const t = this.y(o.top_value), u = this.y(o.bottom_value); if (t === null || u === null) paint = null; else { paint = g.createLinearGradient(0, t, 0, u); paint.addColorStop(0, o.top_color || 'transparent'); paint.addColorStop(1, o.bottom_color || 'transparent'); } }
+        top.push([this.x(i), y[0]]); bot.push([this.x(i), y[2]]); }
+      top.push([this.x(i + 1), y[1]]); bot.push([this.x(i + 1), y[3]]);
     }
+    flush();
   }
   ends(l, W) {
     let x1 = this.x(l.x1, l.xloc), x2 = this.x(l.x2, l.xloc), y1 = this.y(l.y1), y2 = this.y(l.y2);

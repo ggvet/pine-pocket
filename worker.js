@@ -27,9 +27,9 @@ async function klines(id, tf, start, end, limit, key) {
   return rows;
 }
 // Another symbol asked for by request.security(): crypto pairs come from Binance, the rest from the chart's own source.
-const other = (sym, job) => /(USDT|USDC|FDUSD|BTC|ETH|BNB)$/.test(sym) && sym.length > 4 ? sym : job.src === 'td' ? 'td:' + sym : 'xyz:' + sym;
+const other = (sym, job) => /(USDT|USDC|FDUSD|BTC|ETH|BNB)$/.test(sym) && sym.length > 4 ? sym : /^[A-Z]{3,5}(USD|EUR|GBP|JPY|CHF|CAD|AUD)$/.test(sym) ? 'kr:' + sym.replace(/^BTC/, 'XBT') : job.src === 'td' ? 'td:' + sym : job.src === 'okx' ? 'okx:' + sym + '-USDT-SWAP' : 'xyz:' + sym;
 function provider(job) {
-  const info = t => ({ticker: t, tickerid: t, root: t, main_tickerid: t, prefix: ({binance: 'BINANCE', hl: 'HYPERLIQUID', td: 'TWELVEDATA'})[job.src] || 'FILE', description: t, type: job.kind || 'stock',
+  const info = t => ({ticker: t, tickerid: t, root: t, main_tickerid: t, prefix: ({binance: 'BINANCE', hl: 'HYPERLIQUID', td: 'TWELVEDATA', okx: 'OKX', kr: 'KRAKEN', krx: 'KRAKEN'})[job.src] || 'FILE', description: t, type: job.kind || 'stock',
     timezone: 'Etc/UTC', session: '24x7', currency: job.quote || 'USD', basecurrency: '', mintick: job.tick, minmove: 1, pricescale: Math.round(1 / job.tick), pointvalue: 1, mincontract: 1e-6, volumetype: 'base'});
   return {
     configure() {},
@@ -38,7 +38,7 @@ function provider(job) {
       const sym = plain(t); tf = norm(tf);
       const same = sym === job.symbol;
       if (same && tf === norm(job.tf) && !(s < job.bars[0].openTime - ms(tf) * 1000)) return job.bars;
-      if (job.live) { const id = same ? job.coin : other(sym, job); if (!same && id.startsWith('xyz:')) job.warn.push(sym + ' was loaded from Hyperliquid, which follows the price but is not the exchange listing.'); return klines(id, tf, s, e, limit, job.key); }
+      if (job.live) { const id = same ? job.coin : other(sym, job); if (!same && /^(xyz|okx):/.test(id)) job.warn.push(sym + ' was loaded as a perpetual contract from ' + (id[0] === 'x' ? 'Hyperliquid' : 'OKX') + ', which follows the price but is not the exchange listing.'); return klines(id, tf, s, e, limit, job.key); }
       if (!same) throw new Error('This chart uses saved data, so the script cannot load ' + sym + '.');
       if (ms(tf) < ms(job.tf)) throw new Error('This chart uses saved ' + job.tf + ' data, so the script cannot load the lower timeframe ' + tf + '.');
       return aggregate(job.bars, tf);

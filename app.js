@@ -144,7 +144,7 @@ function legend() {
     b.onclick = () => layerSheet(l);
     if (v && !v.R.overlay && !l.err) { const d = el('div', {className: 'leg'}, b); $('wrap').append(d); legs.push([d, v.own]); } else main.append(b);
   }
-  $('testb').hidden = !S.layers.some(l => V[l.id]?.R.strat); values(); layout();
+  values(); layout();
 }
 function values() {
   const i = hover ?? bars.length - 1;
@@ -160,7 +160,7 @@ async function runLayer(l) {
   const s = byId(l.sid); if (!s || !bars.length) return;
   const no = loadNo, B = bars; l.busy = true;
   try {
-    const R = await call({op: 'run', code: s.code, inputs: l.inputs, props: l.props, symbol: Src.label(S.symbol).replace(/[^A-Za-z0-9._-]/g, ''), coin: S.symbol, src: live ? Src.kind(S.symbol) : 'file', kind: catOf(S.symbol), key: tdKey, tf: S.tf, bars: B, tick: info.tick, quote: info.quote, live});
+    const R = await call({op: 'run', code: s.code, inputs: l.inputs, props: l.props, symbol: Src.label(S.symbol).replace(/[^A-Za-z0-9._-]/g, '').toUpperCase(), coin: S.symbol, src: live ? Src.kind(S.symbol) : 'file', kind: catOf(S.symbol), key: tdKey, tf: S.tf, bars: B, tick: info.tick, quote: info.quote, live});
     if (no !== loadNo || !S.layers.includes(l)) return; l.err = null; l.ms = R.ms;
     while (R.plots[0] && R.plots[0].v.length < bars.length) for (const p of R.plots) { p.v.push(null); if (!p.same) p.po.push(null); }
     show(l, R);
@@ -172,12 +172,13 @@ let tickT = null;
 const tickRun = () => { if (tickT || !S.layers.length) return; const heavy = S.layers.reduce((a, l) => a + (l.ms || 0), 0); tickT = setTimeout(async () => { if (!document.hidden && !$('v-chart').hidden) await runAll(); tickT = null; }, Math.max(3000, heavy * 6)); };
 
 /* ---------- market data ---------- */
-const catOf = id => { const c = (symbols.find(x => x.id === id) || {}).c || (id.startsWith('td:') ? id.includes('/') ? 'Forex' : 'Stocks' : id.includes(':') ? 'Stocks' : 'Crypto'); return ({Crypto: 'crypto', Forex: 'forex', Indices: 'index', Commodities: 'commodity'})[c] || 'stock'; };
+const catOf = id => { const c = (symbols.find(x => x.id === id) || {}).c || (id.startsWith('td:') ? id.includes('/') ? 'Forex' : 'Stocks' : id.startsWith('kr:') ? 'Crypto' : id.includes(':') ? 'Stocks' : 'Crypto'); return ({Crypto: 'crypto', Forex: 'forex', Indices: 'index', Commodities: 'commodity'})[c] || 'stock'; };
 let lastGood = null, pollT = null, retry = 5000;
 async function tickFor(id, B) {
   const k = Src.kind(id), px = B[B.length - 1].close;
   if (k === 'binance') try { const r = await (await fetch('https://data-api.binance.vision/api/v3/exchangeInfo?symbol=' + id)).json(), q = r.symbols[0]; return {tick: +q.filters.find(f => f.filterType === 'PRICE_FILTER').tickSize, quote: q.quoteAsset}; } catch {}
-  if (k === 'td') { let d = 2; for (const b of B.slice(-60)) d = Math.max(d, (String(b.close).split('.')[1] || '').length); return {tick: px > 20 && !id.includes('/') ? .01 : +(10 ** -Math.min(6, d)).toFixed(6), quote: B.quote || 'USD'}; }
+  const tk = (symbols.find(x => x.id === id) || {}).tk; if (tk) return {tick: tk, quote: k === 'okx' ? 'USDT' : id.slice(-3)};
+  if (k !== 'hl') { let d = 2; for (const b of B.slice(-60)) d = Math.max(d, (String(b.close).split('.')[1] || '').length); return {tick: px > 20 && !id.includes('/') ? .01 : +(10 ** -Math.min(6, d)).toFixed(6), quote: B.quote || 'USD'}; }
   const sz = (symbols.find(x => x.id === id) || {}).sz ?? 2; return {tick: +Math.max(10 ** (sz - 6), 10 ** (Math.floor(Math.log10(px)) - 4)).toFixed(8), quote: 'USD'};
 }
 const start = (t, tf) => { if (tf === 'M') { const d = new Date(t); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1); } if (tf === 'W') return Math.floor((t - 3456e5) / 6048e5) * 6048e5 + 3456e5; return Math.floor(t / tfMs(tf)) * tfMs(tf); };
@@ -209,26 +210,29 @@ function onBar(b) {
   bars = b.openTime === last.openTime ? [...bars.slice(0, -1), b] : [...bars, b]; candles.update({time: b.openTime / 1000, open: b.open, high: b.high, low: b.low, close: b.close}); D.data(bars, tfMs(S.tf)); if (hover === null) values(); tickRun();
 }
 function stream(no) {
-  const k = Src.kind(S.symbol), gap = t => t > bars[bars.length - 1].openTime + tfMs(S.tf) * 1.9 && S.tf !== 'M' && k === 'binance';
-  // Twelve Data has no free live feed, so the last bars are fetched once a minute while the chart is open.
-  if (k === 'td') { let misses = 0; pollT = setInterval(async () => { if (document.hidden || $('v-chart').hidden || misses > 2) return; try { const n = await Src.bars(S.symbol, S.tf, {limit: 3, key: tdKey}); if (no === loadNo) n.forEach(onBar); misses = 0; } catch (e) { if (no === loadNo && ++misses > 2) note('Live updates stopped: ' + e.message); } }, 60000); return; }
-  try { ws = new WebSocket(k === 'hl' ? 'wss://api.hyperliquid.xyz/ws' : `wss://data-stream.binance.vision/ws/${S.symbol.toLowerCase()}@kline_${Src.BI[S.tf]}`); } catch { return; }
-  if (k === 'hl') { const w = ws; ws.onopen = () => w.send(JSON.stringify({method: 'subscribe', subscription: {type: 'candle', coin: S.symbol, interval: Src.BI[S.tf]}})); pollT = setInterval(() => w.readyState === 1 && w.send('{"method":"ping"}'), 45000); }
-  ws.onmessage = e => { if (no !== loadNo) return; const m = JSON.parse(e.data), c = k === 'hl' ? m.channel === 'candle' && m.data : m.k; if (!c) return; if (gap(c.t)) return void load(true); onBar({openTime: c.t, open: +c.o, high: +c.h, low: +c.l, close: +c.c, volume: +c.v, closeTime: c.T + 1}); };
-  ws.onclose = () => { if (no === loadNo) setTimeout(() => { if (no === loadNo && !document.hidden) load(true); }, retry); retry = Math.min(retry * 2, 120000); };
+  clearInterval(pollT); const k = Src.kind(S.symbol), gap = t => t > bars[bars.length - 1].openTime + tfMs(S.tf) * 1.9 && S.tf !== 'M' && k === 'binance'; let heard = 0, misses = 0;
+  const poll = async () => { if (document.hidden || $('v-chart').hidden || misses > 4) return; try { const n = await Src.bars(S.symbol, S.tf, {limit: 3, key: tdKey}); if (no === loadNo) n.forEach(onBar); misses = 0; } catch (e) { if (no === loadNo && ++misses > 4) note('Live updates stopped: ' + e.message); } };
+  // Sources without a live feed here are asked for the last bars every few seconds; Twelve Data once a minute because of its daily limit.
+  const every = {td: 60000, okx: 5000, kr: 10000, krx: 10000}[k]; if (every) { pollT = setInterval(poll, every); return; }
+  let w; try { w = ws = new WebSocket(k === 'hl' ? 'wss://api.hyperliquid.xyz/ws' : `wss://data-stream.binance.vision/ws/${S.symbol.toLowerCase()}@kline_${Src.BI[S.tf]}`); } catch {}
+  let beat = 0; pollT = setInterval(() => { if (k === 'hl' && w?.readyState === 1 && ++beat % 3 === 0) w.send('{"method":"ping"}'); if (Date.now() - heard > 20000) poll(); }, 15000); // falls back to asking when the feed is silent
+  if (!w) return;
+  if (k === 'hl') w.onopen = () => w.send(JSON.stringify({method: 'subscribe', subscription: {type: 'candle', coin: S.symbol, interval: Src.BI[S.tf]}}));
+  w.onmessage = e => { if (no !== loadNo) return; const m = JSON.parse(e.data), c = k === 'hl' ? m.channel === 'candle' && m.data : m.k; if (!c) return; heard = Date.now(); retry = 5000; if (gap(c.t)) return void load(true); onBar({openTime: c.t, open: +c.o, high: +c.h, low: +c.l, close: +c.c, volume: +c.v, closeTime: c.T + 1}); };
+  w.onclose = () => { if (no === loadNo) setTimeout(() => { if (no === loadNo && !document.hidden) stream(no); }, retry); retry = Math.min(retry * 2, 120000); };
 }
-document.addEventListener('visibilitychange', () => { if (!document.hidden && live && bars.length && Src.kind(S.symbol) !== 'td' && (!ws || ws.readyState > 1)) load(true); });
-function tfbar() { $('tfs').replaceChildren(...TFS.map(([t, n]) => { const b = el('button', {textContent: n}); b.setAttribute('aria-pressed', t === S.tf); b.disabled = !live && tfMs(t) < tfMs(baseTf); if (b.disabled) b.style.opacity = .35; b.onclick = () => { S.tf = t; load(); }; return b; })); }
+document.addEventListener('visibilitychange', () => { if (!document.hidden && live && bars.length && /^(hl|binance)$/.test(Src.kind(S.symbol)) && (!ws || ws.readyState > 1)) load(true); });
+function tfbar() { $('tfs').replaceChildren(...TFS.map(([t, n]) => { const b = el('button', {textContent: n}); b.setAttribute('aria-pressed', t === S.tf); b.disabled = !live && tfMs(t) < tfMs(baseTf); if (b.disabled) b.style.opacity = .35; b.onclick = () => { S.tf = t; load(); }; return b; })); const c = $('tfs').querySelector('[aria-pressed=true]'); if (c) $('tfs').scrollLeft = c.offsetLeft - ($('tfs').clientWidth - c.offsetWidth) / 2; }
 
 /* ---------- sheets ---------- */
 const sheet = (title, ...kids) => { $('st').textContent = title; $('sb').replaceChildren(...kids); $('sb').scrollTop = 0; if (!$('sheet').open) $('sheet').showModal(); };
 const shut = () => $('sheet').open && $('sheet').close();
 $('sx').onclick = shut; $('sheet').onclick = e => { if (e.target === $('sheet')) shut(); };
 const btn = (t, f, c = '') => { const b = el('button', {textContent: t, className: c}); b.onclick = f; return b; };
-let symCat = 'Favourites', symT;
+let symCat = 'Favourites', symT, symMax = 80;
 $('sym').onclick = () => {
   const i = el('input', {id: 'q', type: 'search', placeholder: 'Search: gold, tesla, S&P, SOL…', autocomplete: 'off'}), chips = el('div', {className: 'chips'}), box = el('div'), CATS = ['Favourites', 'All', 'Crypto', 'Stocks', 'Indices', 'Commodities', 'Forex', 'Real shares', 'Your files'];
-  const go = id => { S.symbol = id; shut(); load(); };
+  const go = id => { if (id.startsWith('td:') && !tdKey) { symCat = 'Real shares'; fill(); return; } S.symbol = id; shut(); load(); };
   const row = x => { const on = S.fav.includes(x.id), a = el('button', {}, el('b', {textContent: Src.label(x.id)}), el('small', {textContent: [x.n !== Src.label(x.id) && x.n, x.from || Src.from(x.id)].filter(Boolean).join(', ')})), f = el('button', {className: 'x' + (on ? ' on' : ''), textContent: on ? '★' : '☆', ariaLabel: (on ? 'Remove from' : 'Add to') + ' favourites'}); a.onclick = () => go(x.id); f.onclick = () => { S.fav = on ? S.fav.filter(k => k !== x.id) : [...S.fav, x.id]; saveS(); fill(); }; return el('div', {className: 'li'}, a, f); };
   const known = id => symbols.find(s => s.id === id) || {id, n: sets.some(d => d.id === id) ? 'Your file' : Src.label(id)};
   const say = t => el('p', {className: 's', textContent: t, style: 'padding:10px 0'});
@@ -238,16 +242,17 @@ $('sym').onclick = () => {
     box.replaceChildren(say('Searching…')); try { const r = await Src.search(q); if (i.value.trim() !== q || symCat !== 'Real shares') return; box.replaceChildren(...(r.length ? r.sort((a, b) => b.us - a.us).map(x => row({...x, from: x.c + (x.us ? '' : ', paid plan')})) : [say('Nothing found for "' + q + '".')]), foot); } catch (e) { box.replaceChildren(say(e.message)); }
   };
   const fill = () => {
-    chips.replaceChildren(...CATS.map(c => { const b = btn(c, () => { symCat = c; fill(); }); b.setAttribute('aria-pressed', c === symCat); return b; })); const q = i.value.trim().toLowerCase();
+    chips.replaceChildren(...CATS.map(c => { const b = btn(c, () => { symCat = c; symMax = 80; fill(); }); b.setAttribute('aria-pressed', c === symCat); return b; })); const q = i.value.trim().toLowerCase();
     if (symCat === 'Real shares') { clearTimeout(symT); symT = setTimeout(real, q ? 350 : 0); return; }
     if (symCat === 'Your files') return box.replaceChildren(say('Import a CSV with time, open, high, low and close columns.'), btn('Import price CSV', () => pick('.csv,text/csv', csv), 'go'), ...sets.map(d => { const a = el('button', {}, el('b', {textContent: d.id}), el('small', {textContent: d.bars.length + ' bars'})), x = btn('Delete', () => { sets = sets.filter(z => z !== d); tx('data', 'readwrite', o => o.delete(d.id)); if (S.symbol === d.id) { S.symbol = 'BTCUSDT'; load(); } fill(); }, 'bad'); a.onclick = () => go(d.id); return el('div', {className: 'li'}, a, x); }));
     let L = symCat === 'Favourites' && !q ? S.fav.map(known) : symbols.filter(x => (symCat === 'All' || symCat === 'Favourites' || x.c === symCat) && (x.id + ' ' + x.n).toLowerCase().replace(/ \/ /g, '').includes(q.replace(/[\s/]+/g, m => m.includes('/') ? '' : ' ')));
     if (q) { const rank = x => { const k = Src.label(x.id).toLowerCase(); return k === q || k === q + 'usdt' ? 0 : k.startsWith(q) ? (k.endsWith('usdt') || x.id.includes(':') ? 1 : 2) : x.n.toLowerCase().startsWith(q) ? 1 : 3; }; L = [...L].sort((a, b) => rank(a) - rank(b)); } else if (symCat === 'Crypto' || symCat === 'All') L = [...L].sort((a, b) => /USDT$/.test(b.id) - /USDT$/.test(a.id));
-    const n = L.length; box.replaceChildren(...L.slice(0, 80).map(row), ...(n > 80 ? [say(`Showing 80 of ${n}. Type to narrow it down.`)] : []), ...(n ? [] : [say(symbols.length ? 'Nothing found here. For US shares and ETFs, try Real shares.' : 'The symbol list could not be loaded. Check your connection.')]), ...(['Stocks', 'Indices', 'Commodities', 'Forex'].includes(symCat) ? [say('These are perpetual contracts that trade day and night. They follow the real price closely but are not the exchange listing.')] : []));
+    const more = el('div'); clearTimeout(symT); if (q.length > 1 && symCat !== 'Crypto') symT = setTimeout(async () => { try { const r = (await Src.search(q)).sort((a, b) => b.us - a.us).slice(0, 12); if (r.length && more.isConnected) more.replaceChildren(el('b', {textContent: 'Exchange listings, Twelve Data' + (tdKey ? '' : ' (needs a key)'), style: 'display:block;margin-top:14px'}), ...r.map(x => row({...x, from: x.c + (x.us ? '' : ', paid plan')}))); } catch {} }, 400);
+    const n = L.length; box.replaceChildren(...L.slice(0, symMax).map(row), ...(n > symMax ? [btn(`Show more (${n - symMax} left)`, () => { symMax += 200; fill(); })] : []), more, ...(n ? [] : [say(symbols.length ? 'Nothing found here. For US shares and ETFs, try Real shares.' : 'The symbol list could not be loaded. Check your connection.')]), ...(['Stocks', 'Indices', 'Commodities', 'Forex'].includes(symCat) ? [say(symCat === 'Forex' ? 'Kraken pairs trade every day, weekends included.' : 'Perpetual contracts and tokenized shares follow the real price closely but are not the exchange listing. They also trade when the exchange is closed.')] : []));
   };
-  i.oninput = fill; fill(); sheet('Symbols', i, chips, box); if (!symbols.length) loadSymbols().then(() => $('sheet').open && $('st').textContent === 'Symbols' && fill());
+  i.oninput = () => { symMax = 80; fill(); }; fill(); sheet('Symbols', i, chips, box); if (!symbols.length) loadSymbols().then(() => $('sheet').open && $('st').textContent === 'Symbols' && fill());
 };
-async function loadSymbols() { try { const l = await Src.list(); if (l.length) { symbols = l; put('kv', {at: Date.now(), l}, 'symbols'); } } catch {} }
+async function loadSymbols() { try { const l = await Src.list(); if (l.length) { symbols = l; put('kv', {at: Date.now(), l}, 'symbols2'); } } catch {} }
 function csv(files) { for (const f of files) f.text().then(t => {
   const L = t.trim().split(/\r?\n/), sep = [';', '\t', ','].find(c => L[0].includes(c)) || ',', H = L[0].toLowerCase().split(sep).map(s => s.replace(/["<>\s]/g, '')), at = (...n) => H.findIndex(h => n.some(k => h === k || h.startsWith(k)));
   const c = [at('time', 'date', 'open_time', 'timestamp'), H.indexOf('open'), at('high'), at('low'), at('close'), at('vol')], tcol = H[c[0]] === 'date' ? H.indexOf('time') : -1; if (c.slice(0, 5).some(x => x < 0)) return toast('This file needs time, open, high, low and close columns.');
@@ -261,7 +266,6 @@ let onpick; const pick = (accept, f) => { $('file').accept = accept; $('file').v
 
 const addLayer = s => { S.layers.push({id: uid(), sid: s.id, inputs: {}, on: true}); saveS(); return S.layers[S.layers.length - 1]; };
 const removeLayer = l => { S.layers = S.layers.filter(x => x !== l); drop(l.id); saveS(); drawCandles(); legend(); };
-$('addb').onclick = () => { const f = el('input', {id: 'aq', type: 'search', placeholder: 'Search your scripts'}), box = el('div', {style: 'display:grid;gap:6px'}); const fill = () => box.replaceChildren(...scripts.filter(s => s.name.toLowerCase().includes(f.value.toLowerCase())).map(s => btn(s.name, async () => { shut(); const l = addLayer(s); legend(); await runLayer(l); drawCandles(); legend(); if (l.err) toast('This script has an error. Tap its name to see it.'); }))); f.oninput = fill; fill(); sheet('Add script', f, box); };
 const colorField = (name, v, f) => { let c = hexa(v) || '#2962FFFF'; const i = el('input', {type: 'color', value: c.slice(0, 7).toLowerCase(), ariaLabel: name + ' colour'}), r = el('input', {type: 'range', min: 0, max: 100, value: Math.round(parseInt(c.slice(7), 16) / 2.55), ariaLabel: name + ' opacity'}), o = el('span', {textContent: r.value + '%'}); const go = () => { c = i.value.toUpperCase() + Math.round(r.value * 2.55).toString(16).padStart(2, '0').toUpperCase(); o.textContent = r.value + '%'; f(c); }; i.oninput = r.oninput = go; return el('div', {className: 'cf'}, i, r, o); };
 const choice = (id, opts, v, f) => { const e = el('select', {id}, ...opts.map(([k, t]) => el('option', {value: k, textContent: t}))); if (![...e.options].some(o => o.value === String(v))) e.append(el('option', {value: v, textContent: v})); e.value = String(v); e.onchange = () => f(e.value); return e; };
 const lab = (t, e, ck) => el('label', {className: ck ? 'ck' : ''}, el('span', {textContent: t}), e);
@@ -329,7 +333,7 @@ candles.attachPrimitive(D); D.bind($('chart'));
 const nameOfTool = t => TOOLS.find(x => x[0] === t)[1], svg = p => { const e = el('span'); e.innerHTML = `<svg viewBox="0 0 24 24"><path d="${p}"/></svg>`; return e.firstChild; };
 function drawBar() {
   try { chart.clearCrosshairPosition(); hover = null; if (bars.length) values(); } catch {}
-  const b = $('dbar'), d = D.sel; b.hidden = !(D.tool || d); $('bar').hidden = !b.hidden;
+  const b = $('dbar'), d = D.sel; b.hidden = !(D.tool || d);
   if (D.tool) b.replaceChildren(el('span', {textContent: D.live ? 'Tap or drag to the second point' : ONE.includes(D.tool) ? 'Tap the chart: ' + nameOfTool(D.tool).toLowerCase() : D.tool === 'brush' ? 'Draw with your finger' : 'Drag on the chart: ' + nameOfTool(D.tool).toLowerCase()}), btn(D.keep ? 'Done' : 'Cancel', () => D.setTool(null)));
   else if (d) b.replaceChildren(btn('Settings', () => drawSheet(d), 'go'), btn('Done', () => D.pick(null)), btn('Delete', () => D.remove(d), 'bad'), btn('Undo', () => D.back()), btn(d.lock ? 'Unlock' : 'Lock', () => { D.snap(); d.lock = !d.lock; D.saved(); }), btn('Copy', () => D.copy(d)));
 }
@@ -370,13 +374,16 @@ $('layb').onclick = () => {
   const fill = () => { const q = f.value.toLowerCase(), M = layouts.filter(L => (L.name + ' ' + Src.label(L.symbol)).toLowerCase().includes(q)), A = M.filter(L => L.symbol === S.symbol), B = M.filter(L => L.symbol !== S.symbol); box.replaceChildren(...(A.length ? [el('b', {textContent: Src.label(S.symbol)}), ...A.map(row)] : []), ...(B.length ? [el('b', {textContent: 'Other symbols', style: 'display:block;margin-top:14px'}), ...B.map(row)] : []), ...(M.length ? [] : [el('p', {className: 's', textContent: layouts.length ? 'No layout matches.' : 'No layouts yet. A layout keeps the symbol, timeframe, drawings, and scripts with their settings.'})])); }; f.oninput = fill; fill();
   sheet('Layouts', el('p', {className: 's', textContent: c ? `Open: ${c.name}${dirty ? ', with unsaved changes' : ', saved'}` : `Not saved as a layout: ${Src.label(S.symbol)}, ${D.list.length} drawing${D.list.length === 1 ? '' : 's'}`}), el('div', {className: 'g'}, ...(c ? [btn('Save changes', () => { update(); shut(); }, dirty ? 'go' : '')] : []), btn('Save as new', () => nameSheet('Save layout', freshName(), n => saveNew(n)), c ? '' : 'go')), ...(layouts.length > 6 ? [f] : []), box);
 };
-$('testb').onclick = () => {
-  const l = S.layers.find(x => V[x.id]?.R.strat), R = V[l.id].R, s = R.strat, n = s.closed.length, m = v => fmt(v) + ' ' + (s.currency && s.currency !== 'NONE' ? s.currency : info.quote);
+$('testb').onclick = () => results();
+function results(pickId) {
+  const all = S.layers.filter(x => V[x.id]?.R.strat), l = all.find(x => x.id === pickId) || all[0];
+  if (!l) return sheet('Strategy results', el('p', {textContent: S.layers.some(x => x.busy) ? 'The strategy is still running. Try again in a moment.' : 'No strategy is on the chart. Add one from your scripts to see how it would have performed.'}), btn('Choose a script', () => { shut(); go('lib'); }, 'go'));
+  const R = V[l.id].R, s = R.strat, n = s.closed.length, m = v => fmt(v) + ' ' + (s.currency && s.currency !== 'NONE' ? s.currency : info.quote);
   const card = (k, v, c = '') => el('div', {}, el('small', {textContent: k}), el('b', {textContent: v, className: c})); let e = s.capital; const eq = [e, ...s.closed.map(t => e += t.profit)], lo = Math.min(...eq), hi = Math.max(...eq);
   const svg = `<svg id="eq" viewBox="0 0 300 100" preserveAspectRatio="none" role="img" aria-label="Equity after each closed trade"><polyline fill="none" stroke="var(--act)" stroke-width="2" vector-effect="non-scaling-stroke" points="${eq.map((v, i) => (eq.length > 1 ? i / (eq.length - 1) * 300 : 0).toFixed(1) + ',' + (95 - (v - lo) / (hi - lo || 1) * 90).toFixed(1)).join(' ')}"/></svg>`, g = el('div'); g.innerHTML = svg;
   const tb = el('table', {}, el('tr', {}, ...['Trade', 'In', 'Out', 'Profit'].map(t => el('th', {textContent: t}))), ...s.closed.slice(-50).reverse().map(t => el('tr', {}, el('td', {textContent: t.side + ' ' + new Date(t.et).toLocaleDateString(undefined, {day: 'numeric', month: 'short'})}), el('td', {textContent: fmt(t.ep)}), el('td', {textContent: fmt(t.xp)}), el('td', {textContent: fmt(t.profit), className: t.profit >= 0 ? 'up' : 'dn'}))));
-  sheet('Strategy results', el('p', {className: 's', textContent: `${R.title || byId(l.sid).name}, ${S.symbol}, ${bars.length} bars from ${new Date(bars[0].openTime).toLocaleDateString()}`}), el('div', {className: 'g st'}, card('Net profit', m(s.net), s.net >= 0 ? 'up' : 'dn'), card('Return', (s.net / s.capital * 100).toFixed(2) + '%', s.net >= 0 ? 'up' : 'dn'), card('Closed trades', n), card('Winning trades', n ? (s.wins / n * 100).toFixed(1) + '%' : 'None yet'), card('Profit factor', s.loss ? Math.abs(s.gross / s.loss).toFixed(2) : 'No losses'), card('Max drawdown', m(Math.abs(s.dd)))), ...(n ? [el('small', {textContent: 'Equity after each closed trade'}), g, tb] : [el('p', {textContent: 'No trades closed. If you expected some, check that the initial capital can buy the order size.'})]), ...(n > 50 ? [el('small', {textContent: 'Showing the latest 50 trades.'})] : []));
-};
+  sheet('Strategy results', ...(all.length > 1 ? [el('div', {className: 'chips'}, ...all.map(x => { const b = btn(V[x.id].R.title || byId(x.sid).name, () => results(x.id)); b.setAttribute('aria-pressed', x === l); return b; }))] : []), el('p', {className: 's', textContent: `${R.title || byId(l.sid).name}, ${S.symbol}, ${bars.length} bars from ${new Date(bars[0].openTime).toLocaleDateString()}`}), el('div', {className: 'g st'}, card('Net profit', m(s.net), s.net >= 0 ? 'up' : 'dn'), card('Return', (s.net / s.capital * 100).toFixed(2) + '%', s.net >= 0 ? 'up' : 'dn'), card('Closed trades', n), card('Winning trades', n ? (s.wins / n * 100).toFixed(1) + '%' : 'None yet'), card('Profit factor', s.loss ? Math.abs(s.gross / s.loss).toFixed(2) : 'No losses'), card('Max drawdown', m(Math.abs(s.dd)))), ...(n ? [el('small', {textContent: 'Equity after each closed trade'}), g, tb] : [el('p', {textContent: 'No trades closed. If you expected some, check that the initial capital can buy the order size.'})]), ...(n > 50 ? [el('small', {textContent: 'Showing the latest 50 trades.'})] : []));
+}
 
 /* ---------- library ---------- */
 const nameOf = c => (c.match(/\b(?:indicator|strategy|library|study)\s*\(\s*(?:title\s*=\s*)?(["'])(.*?)\1/) || [])[2];
@@ -386,7 +393,7 @@ function lib() {
   const q = $('find').value.toLowerCase(), L = scripts.filter(s => (s.name + s.code).toLowerCase().includes(q)).sort((a, b) => b.at - a.at); $('count').textContent = q ? `${L.length} of ${scripts.length} scripts` : `${scripts.length} script${scripts.length === 1 ? '' : 's'}, no limit`;
   $('list').replaceChildren(...L.map(s => { const on = S.layers.find(l => l.sid === s.id), type = /\bstrategy\s*\(/.test(s.code) ? 'Strategy' : /\blibrary\s*\(/.test(s.code) ? 'Library' : 'Indicator';
     const o = el('button', {className: 'o'}, el('b', {textContent: s.name}), el('small', {textContent: `${type}, edited ${new Date(s.at).toLocaleDateString(undefined, {day: 'numeric', month: 'short', year: 'numeric'})}`})); o.onclick = () => openScript(s.id);
-    const a = el('button', {className: 'a' + (on ? ' on' : ''), textContent: on ? 'On chart' : 'Add'}); a.onclick = async () => { if (on) return void go('chart'); const l = addLayer(s); go('chart'); await runLayer(l); drawCandles(); legend(); if (l.err) toast('This script has an error. Tap its name to see it.'); };
+    const a = el('button', {className: 'a' + (on ? ' on' : ''), textContent: on ? 'On chart' : 'Add to chart'}); a.onclick = async () => { if (on) return void go('chart'); const l = addLayer(s); go('chart'); await runLayer(l); drawCandles(); legend(); if (l.err) toast('This script has an error. Tap its name to see it.'); };
     const m = el('button', {className: 'm', textContent: '⋮', ariaLabel: 'More for ' + s.name}); m.onclick = () => sheet(s.name, btn('Duplicate', () => { make(s.name + ' copy', s.code); shut(); lib(); }), btn('Copy code', () => copy(s.code)), btn('Save as .pine file', () => save(s.name.replace(/[^\p{L}\p{N} ._-]/gu, '') + '.pine', s.code)), btn('Delete', () => sheet('Delete this script?', el('p', {textContent: `"${s.name}" and its history will be gone from this phone.`}), btn('Delete', () => { scripts = scripts.filter(x => x !== s); tx('scripts', 'readwrite', d => d.delete(s.id)); S.layers.filter(l => l.sid === s.id).forEach(removeLayer); if (S.open === s.id) { S.open = null; } saveS(); shut(); lib(); }, 'bad'), btn('Keep it', shut)), 'bad'));
     return el('li', {}, o, a, m); }));
 }
@@ -426,11 +433,11 @@ $('hist').onclick = () => { if (!cur) return; flush(); sheet('History', el('p', 
 addEventListener('pagehide', flush); document.addEventListener('visibilitychange', () => document.hidden && flush());
 
 /* ---------- tabs and start ---------- */
-function go(v) { if (v !== 'edit') flush(); if (v === 'edit' && !cur) { const s = byId(S.open) || scripts[0]; if (s) return openScript(s.id); v = 'lib'; toast('Create a script first.'); } for (const k of ['chart', 'lib', 'edit']) $('v-' + k).hidden = k !== v; for (const b of document.querySelectorAll('nav button')) b.setAttribute('aria-selected', b.dataset.v === v); if (v === 'lib') { if (cur && !byId(cur.id)) cur = null; lib(); } }
-for (const b of document.querySelectorAll('nav button')) b.onclick = () => { if (cur && !byId(cur.id)) cur = null; go(b.dataset.v); };
+function go(v) { if (v !== 'edit') flush(); if (v === 'edit' && !cur) { const s = byId(S.open) || scripts[0]; if (s) return openScript(s.id); v = 'lib'; toast('Create a script first.'); } for (const k of ['chart', 'lib', 'edit']) $('v-' + k).hidden = k !== v; for (const b of document.querySelectorAll('nav [data-v]')) b.setAttribute('aria-selected', b.dataset.v === v); if (v === 'lib') { if (cur && !byId(cur.id)) cur = null; lib(); } }
+for (const b of document.querySelectorAll('nav [data-v]')) b.onclick = () => { if (cur && !byId(cur.id)) cur = null; go(b.dataset.v); };
 (async () => {
   tfbar(); go('chart'); db = await openDb(); storeOK = !!db;
-  if (db) { scripts = await tx('scripts', 'readonly', o => o.getAll()) || []; sets = await tx('data', 'readonly', o => o.getAll()) || []; const s = await kvGet('state'); if (s) S = {...S, ...s}; layouts = await kvGet('layouts') || []; tdKey = await kvGet('tdkey') || ''; const y = await kvGet('symbols'); symbols = y?.l || []; if (!y || Date.now() - y.at > 432e5) setTimeout(loadSymbols, symbols.length ? 4000 : 0); navigator.storage?.persist?.().catch(() => {}); }
+  if (db) { scripts = await tx('scripts', 'readonly', o => o.getAll()) || []; sets = await tx('data', 'readonly', o => o.getAll()) || []; const s = await kvGet('state'); if (s) S = {...S, ...s}; layouts = await kvGet('layouts') || []; tdKey = await kvGet('tdkey') || ''; const y = await kvGet('symbols2'); symbols = y?.l || []; if (!y || Date.now() - y.at > 432e5) setTimeout(loadSymbols, symbols.length ? 4000 : 0); navigator.storage?.persist?.().catch(() => {}); }
   const first = !scripts.length && !(db && await tx('kv', 'readonly', o => o.get('seeded')));
   if (first) { [...STARTERS].reverse().forEach(s => make(s.name, s.code)); S.layers = scripts.slice(0, 2).map(s => ({id: uid(), sid: s.id, inputs: {}, on: true})); put('kv', 1, 'seeded'); }
   S.layers = S.layers.filter(l => byId(l.sid)).map(l => ({...l, busy: false, err: null})); if (!storeOK) toast('This browser blocks storage, so scripts will not be kept. Back them up before closing.');
