@@ -94,11 +94,13 @@ function show(layer, raw) {
   }
   v.R = R; v.raw = raw;
   const n = bars.length, T = bars.map(b => b.openTime / 1000);
+  const tagged = new Set(); // plots of one script with the same last value and colour share one price-scale label
   lines.forEach((p, k) => {
     const off = p.o.offset || 0, f = po(p), hl = styleOf(p) === 'hline';
     v.series[k].setData(T.map((time, i) => { const j = i - off, x = j >= 0 && j < n ? p.v[j] : null; if (x === null || x === undefined || Array.isArray(x) && x.some(q => q === null)) return {time}; const o = f(j); return {time, v: x, i, c: o.color || (hl ? '#787b86' : null), wick: o.wickcolor, border: o.bordercolor}; }));
     const last = f(n - 1); if (last.color) v.series[k].applyOptions({color: last.color.slice(0, 7)});
-    v.series[k].applyOptions({visible: shown(layer), lastValueVisible: !hl && layer.tags !== false});
+    let lv = null; for (let i = n - 1; i >= 0 && lv === null; i--) lv = typeof p.v[i] === 'number' ? p.v[i] : null; const id = [over(p), hexa(last.color), lv === null ? '' : over(p) ? lv.toFixed(decimals(info.tick)) : fmt(lv)].join(), twin = lv !== null && tagged.has(id); if (!hl) tagged.add(id);
+    v.series[k].applyOptions({visible: shown(layer), lastValueVisible: !hl && layer.tags !== false && !twin});
   });
   if (!R.overlay && v.off !== !shown(layer)) { v.off = !shown(layer); try { v.own.getPane().setStretchFactor(v.off ? .1 : 1); } catch {} }
   if (v.dummy) v.dummy.setData(T.map(time => ({time, v: 0, c: null})));
@@ -132,7 +134,7 @@ function layout() {
   const ps = chart.panes(), tops = []; let y = 0; for (const p of ps) { tops.push(y); y += p.getHeight() + 1; }
   const rw = chart.priceScale('right').width(); $('scale').style.right = rw + 6 + 'px'; $('scale').style.top = (ps[0]?.getHeight() || 0) - 40 + 'px';
   for (const [e, own] of legs) { let k = 0; try { k = own ? own.getPane().paneIndex() : 0; } catch {} e.style.top = (tops[k] || 0) + 4 + 'px'; }
-  for (const v of Object.values(V)) for (const e of v.tables) { let k = 0; try { k = v.R.overlay ? 0 : v.own.getPane().paneIndex(); } catch {} const h = ps[k]?.getHeight() || 0, [a, b] = e._pos; e.style.top = (tops[k] || 0) + (a === 'top' ? 6 : a === 'bottom' ? h - e.offsetHeight - 6 : (h - e.offsetHeight) / 2) + 'px'; if (b === 'left') e.style.left = '6px'; else if (b === 'center') { e.style.left = '50%'; e.style.transform = 'translateX(-50%)'; } else e.style.right = rw + 6 + 'px'; }
+  for (const v of Object.values(V)) for (const e of v.tables) { let k = 0; try { k = v.R.overlay ? 0 : v.own.getPane().paneIndex(); } catch {} const h = ps[k]?.getHeight() || 0, [a, b] = e._pos; const under = a === 'top' ? Math.max(0, ...legs.filter(([, own]) => { try { return (own ? own.getPane().paneIndex() : 0) === k; } catch { return false; } }).map(([q]) => q.offsetHeight)) : 0; e.style.top = (tops[k] || 0) + (a === 'top' ? 8 + under : a === 'bottom' ? h - e.offsetHeight - 6 : (h - e.offsetHeight) / 2) + 'px'; if (b === 'left') e.style.left = '6px'; else if (b === 'center') { e.style.left = '50%'; e.style.transform = 'translateX(-50%)'; } else e.style.right = rw + 6 + 'px'; }
 }
 function legend() {
   legs.forEach(l => l[0].remove()); legs = []; for (const v of Object.values(V)) v.leg = null;
@@ -148,7 +150,7 @@ function legend() {
 }
 function values() {
   const i = hover ?? bars.length - 1;
-  for (const l of S.layers) { const v = V[l.id]; if (!v?.leg) continue; v.leg.replaceChildren(...v.R.plots.filter(p => p.o.display !== 'none' && !/shape|char|fill|background|barcolor|hline|candle|bar$/.test(p.o.style || '') && typeof p.v[i] === 'number').slice(0, 4).map(p => { const e = el('i', {textContent: fmt(p.v[i])}); e.style.color = ((p.same ? p.po : p.po[i]) || {}).color || ''; return e; })); }
+  for (const l of S.layers) { const v = V[l.id]; if (!v?.leg) continue; v.leg.replaceChildren(...v.R.plots.filter(p => p.o.display !== 'none' && !/shape|char|fill|background|barcolor|hline|candle|bar$/.test(p.o.style || '') && typeof p.v[i] === 'number').filter((p, k, A) => { const key = q => fmt(q.v[i]) + (((q.same ? q.po : q.po[i]) || {}).color || ''); return A.findIndex(q => key(q) === key(p)) === k; }).slice(0, 4).map(p => { const e = el('i', {textContent: fmt(p.v[i])}); e.style.color = ((p.same ? p.po : p.po[i]) || {}).color || ''; return e; })); }
   const b = bars[i], p = bars[i - 1]; if (!b) return; const ch = p ? (b.close / p.close - 1) * 100 : 0, d = decimals(info.tick);
   $('px').replaceChildren(b.close.toLocaleString(undefined, {minimumFractionDigits: d, maximumFractionDigits: d}), el('small', {className: ch >= 0 ? 'up' : 'dn', textContent: (ch >= 0 ? '+' : '') + ch.toFixed(2) + '% this bar'}));
 }
