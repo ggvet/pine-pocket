@@ -82,7 +82,7 @@ function show(layer, raw) {
     const pane = R.overlay ? 0 : chart.panes().length;
     for (const p of lines) {
       const st = {style: styleOf(p), width: p.o.linewidth || 1, base: p.o.histbase ?? 0, dash: p.o.linestyle};
-      const s = chart.addCustomSeries(new PlotView(st), {priceLineVisible: false, lastValueVisible: false, priceFormat: over(p) ? {type: 'price', precision: decimals(info.tick), minMove: info.tick} : {type: 'custom', minMove: 1e-8, formatter: fmt}}, over(p) ? 0 : pane);
+      const s = chart.addCustomSeries(new PlotView(st), {priceLineVisible: false, lastValueVisible: false, ...(over(p) ? {autoscaleInfoProvider: () => null} : {}), priceFormat: over(p) ? {type: 'price', precision: decimals(info.tick), minMove: info.tick} : {type: 'custom', minMove: 1e-8, formatter: fmt}}, over(p) ? 0 : pane);
       v.series.push(s);
     }
     // A pane needs one series even when a script only draws shapes or tables.
@@ -349,7 +349,7 @@ const PS = () => chart.priceScale('right'); let ratio = null, lastBs = 0;
 function applyScale() { PS().applyOptions({mode: S.scale.log ? 1 : 0}); PS().setAutoScale ? PS().setAutoScale(S.scale.auto !== false) : PS().applyOptions({autoScale: S.scale.auto !== false}); scaleBar(); }
 function scaleBar() { const s = S.scale; $('sauto').textContent = s.auto !== false ? 'Auto' : 'Manual'; $('sauto').setAttribute('aria-pressed', s.auto !== false); $('slock').setAttribute('aria-pressed', !!s.lock); $('slog').setAttribute('aria-pressed', !!s.log); }
 const readRatio = () => { const r = PS().getVisibleRange?.(); lastBs = D.sp(); ratio = r ? (r.to - r.from) / D.H() * lastBs : null; };
-$('sauto').onclick = () => { S.scale.auto = S.scale.auto === false; if (S.scale.auto) S.scale.lock = false; applyScale(); saveS(); toast(S.scale.auto ? 'Automatic: the price scale fits the visible bars' : 'Manual: drag the chart freely, or drag the price scale to stretch the bars'); };
+$('sauto').onclick = () => { S.scale.auto = S.scale.auto === false; if (S.scale.auto) S.scale.lock = false; applyScale(); saveS(); toast(S.scale.auto ? 'Automatic: the price scale fits the visible bars, not the indicators' : 'Manual: drag the chart freely, or drag the price scale to stretch the bars'); };
 $('slog').onclick = () => { S.scale.log = !S.scale.log; if (S.scale.log) S.scale.lock = false; applyScale(); saveS(); };
 $('slock').onclick = () => { const s = S.scale; s.lock = !s.lock; if (s.lock) { s.auto = false; s.log = false; applyScale(); setTimeout(readRatio, 60); toast('Locked: zooming keeps the shape of the bars'); } else scaleBar(); saveS(); };
 chart.timeScale().subscribeVisibleLogicalRangeChange(() => { if (!S.scale.lock || !ratio) return; const bs = D.sp(); if (Math.abs(bs / lastBs - 1) < .002) return; const r = PS().getVisibleRange(); if (!r) return; const mid = (r.from + r.to) / 2, half = ratio * D.H() / bs / 2; lastBs = bs; PS().setVisibleRange({from: mid - half, to: mid + half}); });
@@ -420,7 +420,7 @@ const nameOf = c => (c.match(/\b(?:indicator|strategy|library|study)\s*\(\s*(?:t
 const unique = n => { let k = n, i = 2; while (scripts.some(s => s.name === k)) k = `${n} (${i++})`; return k; };
 const make = (name, code) => { const s = {id: uid(), name: unique(name || nameOf(code) || 'Untitled'), code, at: Date.now(), hist: []}; scripts.unshift(s); put('scripts', s); return s; };
 function lib() {
-  const q = $('find').value.toLowerCase(), L = scripts.filter(s => (s.name + s.code).toLowerCase().includes(q)).sort((a, b) => b.at - a.at); $('count').textContent = q ? `${L.length} of ${scripts.length} scripts` : `${scripts.length} script${scripts.length === 1 ? '' : 's'}, no limit`;
+  const q = $('find').value.toLowerCase(), L = scripts.filter(s => (s.name + s.code).toLowerCase().includes(q)).sort((a, b) => b.at - a.at); $('count').textContent = q ? `${L.length} of ${scripts.length} scripts` : `${scripts.length} script${scripts.length === 1 ? '' : 's'}, no limit (app version 7)`;
   $('list').replaceChildren(...L.map(s => { const on = S.layers.find(l => l.sid === s.id), type = /\bstrategy\s*\(/.test(s.code) ? 'Strategy' : /\blibrary\s*\(/.test(s.code) ? 'Library' : 'Indicator';
     const o = el('button', {className: 'o'}, el('b', {textContent: s.name}), el('small', {textContent: `${type}, edited ${new Date(s.at).toLocaleDateString(undefined, {day: 'numeric', month: 'short', year: 'numeric'})}`})); o.onclick = () => openScript(s.id);
     const a = el('button', {className: 'a' + (on ? ' on' : ''), textContent: on ? 'On chart' : 'Add to chart'}); a.onclick = async () => { if (on) return void go('chart'); const l = addLayer(s); go('chart'); await runLayer(l); drawCandles(); legend(); if (l.err) toast('This script has an error. Tap its name to see it.'); };
@@ -483,5 +483,8 @@ for (const b of document.querySelectorAll('nav [data-v]')) b.onclick = () => { i
   S.layers = S.layers.filter(l => byId(l.sid)).map(l => ({...l, busy: false, err: null})); if (!storeOK) toast('This browser blocks storage, so scripts will not be kept. Back them up before closing.');
   if (!db) loadSymbols(); S.scale ||= {}; await load();
 })();
-if ('serviceWorker' in navigator && location.protocol === 'https:' && !window.claude) { const had = navigator.serviceWorker.controller; navigator.serviceWorker.register('sw.js').catch(() => {}); navigator.serviceWorker.addEventListener('controllerchange', () => had && toast('Pine Pocket was updated. Close and reopen it to use the new version.')); }
+if ('serviceWorker' in navigator && location.protocol === 'https:' && !window.claude) { const had = navigator.serviceWorker.controller; navigator.serviceWorker.register('sw.js', {updateViaCache: 'none'}).then(r => document.addEventListener('visibilitychange', () => document.hidden || r.update().catch(() => {}))).catch(() => {});
+  // A new version starts by itself, but never while something is being typed, drawn or read in a panel.
+  let ready = false; const swap = () => { if (ready && !D.tool && !D.grab && !$('sheet').open && $('v-edit').hidden) { ready = false; flush(); setTimeout(() => location.reload(), 300); } };
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) { ready = true; swap(); setInterval(swap, 3000); } }); }
 }
