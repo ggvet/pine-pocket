@@ -59,16 +59,16 @@ class DrawLayer {
   detached() { this.chart = null; }
   updateAllViews() {}
   paneViews() { return this.views; }
-  set(r, bars, step, main) { this.r = r; this.bars = bars; this.step = step; this.main = main; this.req && this.req(); }
+  set(r, bars, step, main) { this.off = 0; this.r = r; this.bars = bars; this.step = step; this.main = main; this.req && this.req(); }
   idx(t) { const B = this.bars, n = B.length; if (t >= B[n - 1].openTime) return n - 1 + (t - B[n - 1].openTime) / this.step; if (t <= B[0].openTime) return (t - B[0].openTime) / this.step; let a = 0, b = n - 1; while (b - a > 1) { const m = (a + b) >> 1; B[m].openTime <= t ? a = m : b = m; } return a; }
-  x(v, loc) { const T = this.chart.timeScale(), i = loc === 'bt' ? this.idx(v) : v, f = Math.floor(i), a = T.logicalToCoordinate(f); return a === null ? null : a + (i - f) * this.sp(); }
+  x(v, loc) { const T = this.chart.timeScale(), i = (loc === 'bt' ? this.idx(v) : v) + (this.off || 0), f = Math.floor(i), a = T.logicalToCoordinate(f); return a === null ? null : a + (i - f) * this.sp(); }
   sp() { const T = this.chart.timeScale(); return (T.logicalToCoordinate(1000) - T.logicalToCoordinate(0)) / 1000; }
   y(p) { return this.series.priceToCoordinate(p); }
   paint(g, size, z) {
     if (!this.r || !this.chart || !this.bars) return;
     const {width: W, height: H} = size, R = this.r, B = this.bars, sp = this.sp();
     const vr = this.chart.timeScale().getVisibleLogicalRange(); if (!vr) return;
-    const a = Math.max(0, Math.floor(vr.from) - 1), b = Math.min(B.length - 1, Math.ceil(vr.to) + 1);
+    const k = this.off || 0, a = Math.max(0, Math.floor(vr.from) - 1 - k), b = Math.min(B.length - 1, Math.ceil(vr.to) + 1 - k); // off: older bars added since this was computed
     g.save();
     if (z === 'bottom') {
       for (const p of R.bg) for (let i = a; i <= b; i++) { const c = p.c(i); if (!c) continue; let j = i; while (j < b && p.c(j + 1) === c) j++; g.fillStyle = c; g.fillRect(this.x(i + (p.off || 0)) - sp / 2, 0, (j - i + 1) * sp, H); i = j; }

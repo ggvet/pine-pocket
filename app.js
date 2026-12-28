@@ -28,7 +28,10 @@ async function worker() {
   wk.onerror = e => { const x = [...jobs.values()]; jobs.clear(); wk = null; x.forEach(j => { clearTimeout(j.t); j.no(new Error(e.message || 'The Pine engine stopped.')); }); };
   return wk;
 }
-const call = m => { const p = chain.then(async () => { const w = await worker(); return new Promise((ok, no) => { const id = ++jn, t = setTimeout(() => { jobs.delete(id); w.terminate(); wk = null; no(new Error('Stopped after 30 seconds. The script may be too heavy or stuck in a loop.')); }, 30000); jobs.set(id, {ok, no, t}); w.postMessage({...m, id}); }); }); chain = p.catch(() => {}); return p; };
+const call = m => { const p = chain.then(async () => { const w = await worker(); return new Promise((ok, no) => { const id = ++jn, t = setTimeout(() => { jobs.delete(id); w.terminate(); wk = null; no(new Error('Stopped after 30 seconds. The script may be too heavy or stuck in a loop.')); }, 30000); jobs.set(id, {ok, no, t, at: Date.now()}); w.postMessage({...m, id}); }); }); chain = p.catch(() => {}); return p; };
+
+// Leaving a chart stops a long calculation for it, so the next chart does not wait.
+const stopOld = () => { const x = [...jobs.values()]; if (!wk || !x.some(j => Date.now() - j.at > 800)) return; jobs.clear(); wk.terminate(); wk = null; x.forEach(j => { clearTimeout(j.t); j.no(new Error('Stopped')); }); };
 
 /* ---------- chart ---------- */
 const col = v => { const e = el('i'); e.style.color = `var(${v})`; document.body.append(e); const c = getComputedStyle(e).color; e.remove(); const m = document.createElement('canvas').getContext('2d'); m.fillStyle = c; m.fillRect(0, 0, 1, 1); const d = m.getImageData(0, 0, 1, 1).data; return `rgb(${d[0]},${d[1]},${d[2]})`; };
@@ -170,7 +173,7 @@ async function runLayer(l) {
   } catch (e) { if (no !== loadNo) return; l.err = e.message; drop(l.id); }
   finally { l.busy = false; }
 }
-async function runAll() { for (const l of [...S.layers]) await runLayer(l); drawCandles(); legend(); }
+async function runAll() { const no = loadNo; for (const l of [...S.layers]) { if (no !== loadNo) return; await runLayer(l); } if (no !== loadNo) return; drawCandles(); legend(); }
 let tickT = null;
 const tickRun = () => { if (tickT || !S.layers.length) return; const heavy = S.layers.reduce((a, l) => a + (l.ms || 0), 0); tickT = setTimeout(async () => { if (!document.hidden && !$('v-chart').hidden) await runAll(); tickT = null; }, Math.max(3000, heavy * 6)); };
 
@@ -180,22 +183,35 @@ let lastGood = null, pollT = null, retry = 5000;
 /* older bars load as the chart is scrolled back, up to MAX_BARS so that scripts stay quick on a phone */
 const MAX_BARS = 20000, PAGE = {binance: 2000, okx: 1500, hl: 2000, td: 5000};
 let oldBusy = false, atStart = false, oldWait = 0, told = false;
-async function older(pages = 1) {
-  const k = Src.kind(S.symbol); if (oldBusy || atStart || !live || !PAGE[k] || bars.length >= MAX_BARS || Date.now() < oldWait) return 0;
-  const no = loadNo; let got = 0; oldBusy = true;
+const pause = t => new Promise(r => setTimeout(r, t));
+async function older(want = 1, quiet = false) { // want: number of pages, or with quiet the total number of bars to reach
+  const k = Src.kind(S.symbol); if (oldBusy || atStart || !live || !PAGE[k] || bars.length >= MAX_BARS || !quiet && Date.now() < oldWait) return 0;
+  const no = loadNo; let buf = [], end = bars[0].openTime; oldBusy = true;
   try {
-    for (let i = 0; i < pages && !atStart && bars.length + got < MAX_BARS; i++) {
-      let rows = []; const first = bars[0].openTime;
-      try { rows = (await Src.bars(S.symbol, S.tf, {end: first - 1, limit: PAGE[k], key: tdKey})).filter(b => b.openTime < first); } catch (e) { if (e.status !== 400) { oldWait = Date.now() + 15000; if (no === loadNo) toast(e.message); break; } }
-      if (no !== loadNo) return got; if (!rows.length) { atStart = true; break; }
-      const view = chart.timeScale().getVisibleLogicalRange(); bars = rows.concat(bars); got += rows.length;
-      for (const v of Object.values(V)) { v.bar = null; for (const d of v.draws) d.set(null, bars, tfMs(S.tf)); }
-      hover = null; drawCandles(); D.data(bars, tfMs(S.tf)); if (view) chart.timeScale().setVisibleLogicalRange({from: view.from + rows.length, to: view.to + rows.length});
+    for (let i = 0; quiet ? bars.length + buf.length < want : i < want && bars.length + buf.length < MAX_BARS; i++) {
+      let rows = []; try { rows = (await Src.bars(S.symbol, S.tf, {end: end - 1, limit: PAGE[k], key: tdKey})).filter(b => b.openTime < end); } catch (e) { if (e.status !== 400) { oldWait = Date.now() + 15000; if (no === loadNo && !quiet) toast(e.message); break; } }
+      if (no !== loadNo) return 0; if (!rows.length) { atStart = true; break; } buf = rows.concat(buf); end = buf[0].openTime;
     }
-    if (got) await runAll();
-  } finally { oldBusy = false; edge(); }
-  return got;
+    while ((D.grab || D.live) && no === loadNo) await pause(300); // never shift the bars under a finger that is drawing
+    if (no !== loadNo || !buf.length) return 0;
+    const n = buf.length, view = chart.timeScale().getVisibleLogicalRange(); bars = buf.concat(bars); hover = null;
+    for (const v of Object.values(V)) { const f = v.bar; if (f) v.bar = i => i < n ? null : f(i - n); for (const d of v.draws) d.off = (d.off || 0) + n; }
+    drawCandles(); D.data(bars, tfMs(S.tf)); if (view) chart.timeScale().setVisibleLogicalRange({from: view.from + n, to: view.to + n});
+    await runAll(); return n;
+  } finally { oldBusy = false; if (no === loadNo) edge(); }
 }
+// After a chart opens, its history is filled in on its own, in steps. It stops early when the scripts on the chart become slow on this device.
+async function fillHistory(no) {
+  for (const goal of [5000, 10000, MAX_BARS]) {
+    if (no !== loadNo || atStart || !live) return; if (bars.length >= goal) continue;
+    if (S.layers.reduce((t, l) => t + (l.ms || 0), 0) > 4000) return;
+    while (oldBusy || document.hidden) { await pause(500); if (no !== loadNo) return; }
+    if (!await older(goal, true) && !atStart) return;
+  }
+}
+// Charts already filled in are remembered while the app is open, so going back to one is quick and costs fewer requests.
+const kept = new Map(); let loadedKey = null;
+const keep = () => { if (!loadedKey || !live || bars.length < 2100) return; kept.delete(loadedKey); kept.set(loadedKey, {bars, atStart}); if (kept.size > 6) kept.delete(kept.keys().next().value); };
 const contract = () => live && ((/^(okx|hl|krx)$/.test(Src.kind(S.symbol)) && catOf(S.symbol) === 'stock') || Src.kind(S.symbol) === 'kr' && catOf(S.symbol) === 'forex');
 function edge() { // what to do when the left edge of the data is on screen
   const r = chart.timeScale().getVisibleLogicalRange(); if (!r || !bars.length) return; $('full').hidden = !(contract() && r.from < 5);
@@ -213,7 +229,7 @@ const group = (B, tf) => { const o = []; for (const b of B) { const t = start(b.
 const note = m => { $('note').textContent = m || ''; $('note').hidden = !m; };
 const fromSet = d => { baseTf = d.tf; if (tfMs(S.tf) < tfMs(d.tf)) S.tf = d.tf; const raw = d.bars.map(k => ({openTime: k[0], open: k[1], high: k[2], low: k[3], close: k[4], volume: k[5] || 0, closeTime: k[0] + tfMs(d.tf)})); const mn = Math.min(...raw.slice(-200).map(b => b.close)); info = {tick: d.tick || (mn > 10 ? .01 : mn > .1 ? .0001 : 1e-6), quote: ''}; return S.tf === d.tf ? raw : group(raw, S.tf); };
 async function load(keepView) {
-  const no = ++loadNo; clearInterval(pollT); if (ws) { ws.onclose = null; ws.close(); ws = null; } hover = null; if (keepView !== true) { D.cancel(); D.tool = null; D.host.state(); retry = 5000; }
+  keep(); loadedKey = null; const no = ++loadNo; oldBusy = false; stopOld(); clearInterval(pollT); if (ws) { ws.onclose = null; ws.close(); ws = null; } hover = null; if (keepView !== true) { D.cancel(); D.tool = null; D.host.state(); retry = 5000; }
   const own = sets.find(d => d.id === S.symbol); let B, liveNow = !own, sample = false; const {symbol, tf} = S, view = keepView === true && bars.length ? chart.timeScale().getVisibleLogicalRange() : null, had = bars.length;
   $('symn').textContent = Src.label(symbol); $('syms').textContent = Src.from(symbol, own); note('');
   if (own) B = fromSet(own);
@@ -225,12 +241,12 @@ async function load(keepView) {
     liveNow = false; sample = true; const d = await (await fetch('data/sample.json')).json(); if (tfMs(S.tf) < 36e5) S.tf = '60';
     B = fromSet({tf: '60', bars: d, tick: .01}); note('Live prices are not reachable here. This is a saved BTCUSDT sample ending ' + new Date(d[d.length - 1][0]).toLocaleString(undefined, {dateStyle: 'medium', timeStyle: 'short'}) + '.');
   }
-  if (no !== loadNo) return; const same = D.symbol === S.symbol; live = liveNow; bars = B; atStart = false; told = false; oldWait = Date.now() + 1500; if (!sample) lastGood = S.symbol + '|' + S.tf; Object.keys(V).forEach(drop);
+  if (no !== loadNo) return; const same = D.symbol === S.symbol; live = liveNow; atStart = false; const old = liveNow && kept.get(S.symbol + '|' + S.tf); if (old && old.bars[old.bars.length - 1].openTime >= B[0].openTime) { B = old.bars.filter(b => b.openTime < B[0].openTime).concat(B); atStart = old.atStart; } bars = B; loadedKey = sample ? null : S.symbol + '|' + S.tf; told = false; oldWait = Date.now() + 1500; if (!sample) lastGood = S.symbol + '|' + S.tf; Object.keys(V).forEach(drop);
   candles.applyOptions({priceFormat: {type: 'price', precision: decimals(info.tick), minMove: info.tick}});
   drawCandles();
   if (same) D.data(bars, tfMs(S.tf)); else { const mine = await kvGet('draw:' + S.symbol); if (no !== loadNo) return; D.symbol = S.symbol; D.load(mine || [], bars, tfMs(S.tf)); if (S.layout && lay()?.symbol !== S.symbol) S.layout = null; }
   chart.timeScale().setVisibleLogicalRange(view ? {from: view.from + bars.length - had, to: view.to + bars.length - had} : {from: bars.length - 70, to: bars.length + 5}); if (!view) { S.scale.auto = true; applyScale(); } tfbar(); legend(); if (!sample) saveS();
-  if (live) stream(no); await runAll();
+  if (live) stream(no); await runAll(); fillHistory(no);
 }
 function onBar(b) {
   const last = bars[bars.length - 1]; if (b.openTime < last.openTime) return;
@@ -420,7 +436,7 @@ const nameOf = c => (c.match(/\b(?:indicator|strategy|library|study)\s*\(\s*(?:t
 const unique = n => { let k = n, i = 2; while (scripts.some(s => s.name === k)) k = `${n} (${i++})`; return k; };
 const make = (name, code) => { const s = {id: uid(), name: unique(name || nameOf(code) || 'Untitled'), code, at: Date.now(), hist: []}; scripts.unshift(s); put('scripts', s); return s; };
 function lib() {
-  const q = $('find').value.toLowerCase(), L = scripts.filter(s => (s.name + s.code).toLowerCase().includes(q)).sort((a, b) => b.at - a.at); $('count').textContent = q ? `${L.length} of ${scripts.length} scripts` : `${scripts.length} script${scripts.length === 1 ? '' : 's'}, no limit (app version 7)`;
+  const q = $('find').value.toLowerCase(), L = scripts.filter(s => (s.name + s.code).toLowerCase().includes(q)).sort((a, b) => b.at - a.at); $('count').textContent = q ? `${L.length} of ${scripts.length} scripts` : `${scripts.length} script${scripts.length === 1 ? '' : 's'}, no limit (app version 8)`;
   $('list').replaceChildren(...L.map(s => { const on = S.layers.find(l => l.sid === s.id), type = /\bstrategy\s*\(/.test(s.code) ? 'Strategy' : /\blibrary\s*\(/.test(s.code) ? 'Library' : 'Indicator';
     const o = el('button', {className: 'o'}, el('b', {textContent: s.name}), el('small', {textContent: `${type}, edited ${new Date(s.at).toLocaleDateString(undefined, {day: 'numeric', month: 'short', year: 'numeric'})}`})); o.onclick = () => openScript(s.id);
     const a = el('button', {className: 'a' + (on ? ' on' : ''), textContent: on ? 'On chart' : 'Add to chart'}); a.onclick = async () => { if (on) return void go('chart'); const l = addLayer(s); go('chart'); await runLayer(l); drawCandles(); legend(); if (l.err) toast('This script has an error. Tap its name to see it.'); };

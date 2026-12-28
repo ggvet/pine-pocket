@@ -26,6 +26,14 @@ async function klines(id, tf, start, end, limit, key) {
   cache.set(k, {at: Date.now(), rows}); if (cache.size > 40) cache.delete(cache.keys().next().value);
   return rows;
 }
+// Higher timeframes need their whole history (a daily EMA 1440 needs years). It is loaded once, then only the last bars are refreshed.
+const deepCache = new Map();
+async function deep(id, tf, key) {
+  const k = id + '|' + tf, now = Date.now(), hit = deepCache.get(k), fresh = id.startsWith('td:') ? 6e5 : 15000;
+  if (hit && now - hit.at < fresh) return hit.rows;
+  if (hit && now - hit.at < ms(tf) * 2) try { const n = await Src.bars(id, tf, {limit: 4, key}); if (n.length && n[0].openTime <= hit.rows[hit.rows.length - 1].openTime) { hit.rows = hit.rows.filter(b => b.openTime < n[0].openTime).concat(n); hit.at = now; return hit.rows; } } catch {}
+  const rows = await Src.bars(id, tf, {limit: 5000, key}); deepCache.set(k, {at: now, rows}); if (deepCache.size > 12) deepCache.delete(deepCache.keys().next().value); return rows;
+}
 // Another symbol asked for by request.security(): crypto pairs come from Binance, the rest from the chart's own source.
 const other = (sym, job) => /(USDT|USDC|FDUSD|BTC|ETH|BNB)$/.test(sym) && sym.length > 4 ? sym : /^[A-Z]{3,5}(USD|EUR|GBP|JPY|CHF|CAD|AUD)$/.test(sym) ? 'kr:' + sym.replace(/^BTC/, 'XBT') : job.src === 'td' ? 'td:' + sym : job.src === 'okx' ? 'okx:' + sym + '-USDT-SWAP' : 'xyz:' + sym;
 function provider(job) {
@@ -38,7 +46,7 @@ function provider(job) {
       const sym = plain(t); tf = norm(tf);
       const same = sym === job.symbol;
       if (same && tf === norm(job.tf) && !(s < job.bars[0].openTime - ms(tf) * 1000)) return job.bars;
-      if (job.live) { const id = same ? job.coin : other(sym, job); if (!same && /^(xyz|okx):/.test(id)) job.warn.push(sym + ' was loaded as a perpetual contract from ' + (id[0] === 'x' ? 'Hyperliquid' : 'OKX') + ', which follows the price but is not the exchange listing.'); return klines(id, tf, s, e, limit, job.key); }
+      if (job.live) { const id = same ? job.coin : other(sym, job); if (!same && /^(xyz|okx):/.test(id)) job.warn.push(sym + ' was loaded as a perpetual contract from ' + (id[0] === 'x' ? 'Hyperliquid' : 'OKX') + ', which follows the price but is not the exchange listing.'); if (ms(tf) > ms(job.tf)) { const rows = await deep(id, tf, job.key); return e ? rows.filter(b => b.openTime <= e) : rows; } return klines(id, tf, s, e, limit, job.key); }
       if (!same) throw new Error('This chart uses saved data, so the script cannot load ' + sym + '.');
       if (ms(tf) < ms(job.tf)) throw new Error('This chart uses saved ' + job.tf + ' data, so the script cannot load the lower timeframe ' + tf + '.');
       return aggregate(job.bars, tf);
