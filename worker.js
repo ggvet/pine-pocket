@@ -53,14 +53,30 @@ function provider(job) {
     }
   };
 }
+// Pine lets a variable share its name with a group of constants, as in  location = input(location.abovebar).
+// The engine mixes the two up, so such variables get another name here. Line numbers do not change.
+const GROUPS = {location: 'abovebar belowbar top bottom absolute', shape: 'xcross cross triangleup triangledown flag circle arrowup arrowdown labelup labeldown square diamond', size: 'auto tiny small normal large huge', extend: 'none left right both', xloc: 'bar_index bar_time', yloc: 'price abovebar belowbar',
+  position: 'top_left top_center top_right middle_left middle_center middle_right bottom_left bottom_center bottom_right', display: 'all none pane data_window price_scale status_line', format: 'inherit price volume percent mintick', scale: 'left right none', order: 'ascending descending',
+  color: 'aqua black blue fuchsia gray green lime maroon navy olive orange purple red silver teal white yellow new rgb r g b t from_gradient'};
+function untangle(code) {
+  const T = code.match(/\/\/[^\n]*|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|#[0-9a-fA-F]+|[A-Za-z_]\w*|\d[\w.]*|:=|==|=>|!=|<=|>=|[ \t\r]+|[\s\S]/g) || [];
+  const word = /^[A-Za-z_]/, side = (i, d) => { do i += d; while (/^[ \t\r]+$/.test(T[i] || '')); return T[i] || ''; }, mine = new Set(), spoiled = new Set(), at = []; let depth = 0;
+  T.forEach((t, i) => { if (t === '(' || t === '[') depth++; else if (t === ')' || t === ']') depth = Math.max(0, depth - 1); const set = GROUPS[t]; if (!set || side(i, -1) === '.') return; const next = side(i, 1);
+    if (next === '.') { let j = i; do j++; while (T[j] !== '.'); if (!set.split(' ').includes(side(j, 1))) spoiled.add(t); return; }
+    if (depth && next === '=' || word.test(next) && !/^(and|or|to|by)$/.test(next)) return; // a named argument or a type
+    if (!depth && (next === '=' || next === ':=')) mine.add(t); at.push(i); });
+  for (const i of at) if (mine.has(T[i]) && !spoiled.has(T[i])) T[i] = 'my_' + T[i];
+  return T.join('');
+}
 function meta(code) {
+  code = untangle(code);
   const I = new L.Indicator(code), inputs = I.getInputsMeta(), type = I.getDeclarationType();
   let props = null;
   if (type === 'strategy') { props = {}; for (const p of I.getPropsMeta()) props[p.name] = I.prop[p.name] ?? p.defval; }
   return {type, inputs, props};
 }
 async function run(job) {
-  const t0 = performance.now(), I = new L.Indicator(job.code), type = I.getDeclarationType();
+  const t0 = performance.now(), I = new L.Indicator(untangle(job.code)), type = I.getDeclarationType();
   for (const k in job.inputs || {}) I.inputs[k] = job.inputs[k];
   if (type === 'strategy') for (const k in job.props || {}) I.prop[k] = job.props[k];
   job.warn = [];
