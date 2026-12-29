@@ -41,7 +41,7 @@ theme();
 const dt = (s, o) => new Date(s * 1000).toLocaleString(undefined, o);
 const chart = LC.createChart($('chart'), {autoSize: true, rightPriceScale: {borderVisible: false}, timeScale: {borderVisible: false, timeVisible: true, rightOffset: 6, barSpacing: 7,
   tickMarkFormatter: (t, k) => k === 0 ? dt(t, {year: 'numeric'}) : k === 1 ? dt(t, {month: 'short'}) : k === 2 ? dt(t, {day: 'numeric', month: 'short'}) : dt(t, {hour: '2-digit', minute: '2-digit'})},
-  localization: {timeFormatter: t => dt(t, tfMs(S.tf) >= 864e5 ? {dateStyle: 'medium'} : {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'})}, crosshair: {mode: 0}});
+  localization: {timeFormatter: t => dt(t, tfMs(S.tf) >= 864e5 ? {dateStyle: 'medium'} : {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'})}, crosshair: {mode: 0}, trackingMode: {exitMode: 0}});
 const candles = chart.addSeries(LC.CandlestickSeries, {});
 const paintChart = () => { chart.applyOptions({layout: {background: {color: C.bg}, textColor: C.soft, panes: {separatorColor: C.line}, attributionLogo: true}, grid: {vertLines: {color: C.line + ''}, horzLines: {color: C.line}}}); candles.applyOptions({upColor: C.up, downColor: C.dn, wickUpColor: C.up, wickDownColor: C.dn, borderVisible: false}); };
 paintChart();
@@ -165,12 +165,25 @@ $('latest').onclick = () => {
 };
 function values() {
   const i = hover ?? bars.length - 1;
-  for (const l of S.layers) { const v = V[l.id]; if (!v?.leg) continue; v.leg.replaceChildren(...v.R.plots.filter(p => p.o.display !== 'none' && !/shape|char|fill|background|barcolor|hline|candle|bar$/.test(p.o.style || '') && typeof p.v[i] === 'number').filter((p, k, A) => { const key = q => fmt(q.v[i]) + (((q.same ? q.po : q.po[i]) || {}).color || ''); return A.findIndex(q => key(q) === key(p)) === k; }).slice(0, 4).map(p => { const e = el('i', {textContent: fmt(p.v[i])}); e.style.color = ((p.same ? p.po : p.po[i]) || {}).color || ''; return e; })); }
+  for (const l of S.layers) { const v = V[l.id]; if (!v?.leg) continue; const k0 = i - (v.draws[0]?.off || 0); /* older bars may have been added since this script last ran */ v.leg.replaceChildren(...v.R.plots.filter(p => p.o.display !== 'none' && !/shape|char|fill|background|barcolor|hline|candle|bar$/.test(p.o.style || '') && typeof p.v[k0] === 'number').filter((p, k, A) => { const key = q => fmt(q.v[k0]) + (((q.same ? q.po : q.po[k0]) || {}).color || ''); return A.findIndex(q => key(q) === key(p)) === k; }).slice(0, 4).map(p => { const e = el('i', {textContent: fmt(p.v[k0])}); e.style.color = ((p.same ? p.po : p.po[k0]) || {}).color || ''; return e; })); }
   const b = bars[i], p = bars[i - 1]; if (!b) return; const ch = p ? (b.close / p.close - 1) * 100 : 0, d = decimals(info.tick);
   $('px').replaceChildren(b.close.toLocaleString(undefined, {minimumFractionDigits: d, maximumFractionDigits: d}), el('small', {className: ch >= 0 ? 'up' : 'dn', textContent: (ch >= 0 ? '+' : '') + ch.toFixed(2) + '% this bar'}));
 }
 chart.timeScale().subscribeVisibleLogicalRangeChange(() => { latest(); clearTimeout(edgeT); edgeT = setTimeout(edge, 150); }); let edgeT;
-chart.subscribeCrosshairMove(m => { const i = m.time !== undefined && m.logical !== undefined ? Math.round(m.logical) : null; hover = i !== null && i >= 0 && i < bars.length ? i : null; values(); });
+chart.subscribeCrosshairMove(m => { const i = m.time !== undefined && m.logical !== undefined ? Math.round(m.logical) : null; hover = i !== null && i >= 0 && i < bars.length ? i : null; hoverX = m.point ? m.point.x : 0; values(); ohlc(); });
+/* bar details: shown while a finger presses the chart (or a mouse is over it), on the side away from the finger */
+let hoverX = 0, finger = false, touched = 0;
+$('chart').addEventListener('touchstart', () => { finger = true; touched = Date.now(); }, {capture: true, passive: true});
+for (const t of ['touchend', 'touchcancel']) addEventListener(t, e => { if (e.touches.length) return; const was = finger; finger = false; touched = Date.now(); if (was) uncross(); ohlc(); }, {capture: true, passive: true});
+function ohlc() {
+  const e = $('ohlc'), b = hover === null ? null : bars[hover]; e.hidden = !b || !finger && Date.now() - touched < 1000 || !!D.tool || !!D.grab; if (e.hidden) return;
+  const d = decimals(info.tick), n = v => v.toLocaleString(undefined, {minimumFractionDigits: d, maximumFractionDigits: d}), p = bars[hover - 1], ch = b.close - (p ? p.close : b.open), pc = ch / (p ? p.close : b.open) * 100, c = b.close >= b.open ? 'up' : 'dn', sg = ch >= 0 ? '+' : '-';
+  const x = symbols.find(k => k.id === S.symbol), unit = x?.c === 'Crypto' && x.n.includes(' / ') ? ' ' + x.n.split(' / ')[0] : '', vol = b.volume ? (b.volume >= 1e4 ? Intl.NumberFormat(undefined, {notation: 'compact', maximumFractionDigits: 2}).format(b.volume) : b.volume.toLocaleString(undefined, {maximumFractionDigits: 2})) + unit : 'No data';
+  const day = tfMs(S.tf) >= 864e5, when = new Date(b.openTime).toLocaleString(undefined, day ? {weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC'} : {weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'});
+  const row = (k, v, s = '') => el('div', {}, el('span', {textContent: k}), el('span', {textContent: v, className: s}));
+  e.replaceChildren(el('b', {textContent: when}), row('Open', n(b.open), c), row('High', n(b.high), c), row('Low', n(b.low), c), row('Close', n(b.close), c), row('Change', sg + n(Math.abs(ch)) + ' (' + sg + Math.abs(pc).toFixed(2) + '%)', ch >= 0 ? 'up' : 'dn'), row('Volume', vol));
+  const w = chart.timeScale().width(), left = hoverX > w / 2; e.style.left = left ? '8px' : ''; e.style.right = left ? '' : chart.priceScale('right').width() + 8 + 'px';
+}
 setInterval(() => { if (!$('v-chart').hidden && !document.hidden) layout(); }, 400);
 
 /* ---------- running scripts ---------- */
@@ -262,7 +275,7 @@ async function load(keepView) {
 }
 function onBar(b) {
   const last = bars[bars.length - 1]; if (b.openTime < last.openTime) return;
-  bars = b.openTime === last.openTime ? [...bars.slice(0, -1), b] : [...bars, b]; candles.update({time: b.openTime / 1000, open: b.open, high: b.high, low: b.low, close: b.close}); D.data(bars, tfMs(S.tf)); if (hover === null) values(); tickRun();
+  bars = b.openTime === last.openTime ? [...bars.slice(0, -1), b] : [...bars, b]; candles.update({time: b.openTime / 1000, open: b.open, high: b.high, low: b.low, close: b.close}); D.data(bars, tfMs(S.tf)); if (hover === null) values(); else ohlc(); tickRun();
 }
 function stream(no) {
   clearInterval(pollT); const k = Src.kind(S.symbol), gap = t => t > bars[bars.length - 1].openTime + tfMs(S.tf) * 1.9 && S.tf !== 'M' && k === 'binance'; let heard = 0, misses = 0;
@@ -449,7 +462,7 @@ const nameOf = c => (c.match(/\b(?:indicator|strategy|library|study)\s*\(\s*(?:t
 const unique = n => { let k = n, i = 2; while (scripts.some(s => s.name === k)) k = `${n} (${i++})`; return k; };
 const make = (name, code) => { const s = {id: uid(), name: unique(name || nameOf(code) || 'Untitled'), code, at: Date.now(), hist: []}; scripts.unshift(s); put('scripts', s); return s; };
 function lib() {
-  const q = $('find').value.toLowerCase(), L = scripts.filter(s => (s.name + s.code).toLowerCase().includes(q)).sort((a, b) => b.at - a.at); $('count').textContent = q ? `${L.length} of ${scripts.length} scripts` : `${scripts.length} script${scripts.length === 1 ? '' : 's'}, no limit (app version 13)`;
+  const q = $('find').value.toLowerCase(), L = scripts.filter(s => (s.name + s.code).toLowerCase().includes(q)).sort((a, b) => b.at - a.at); $('count').textContent = q ? `${L.length} of ${scripts.length} scripts` : `${scripts.length} script${scripts.length === 1 ? '' : 's'}, no limit (app version 14)`;
   $('list').replaceChildren(...L.map(s => { const on = S.layers.find(l => l.sid === s.id), type = /\bstrategy\s*\(/.test(s.code) ? 'Strategy' : /\blibrary\s*\(/.test(s.code) ? 'Library' : 'Indicator';
     const o = el('button', {className: 'o'}, el('b', {textContent: s.name}), el('small', {textContent: `${type}, edited ${new Date(s.at).toLocaleDateString(undefined, {day: 'numeric', month: 'short', year: 'numeric'})}`})); o.onclick = () => openScript(s.id);
     const a = el('button', {className: 'a' + (on ? ' on' : ''), textContent: on ? 'On chart' : 'Add to chart'}); a.onclick = async () => { if (on) return void go('chart'); const l = addLayer(s); go('chart'); await runLayer(l); drawCandles(); legend(); if (l.err) toast('This script has an error. Tap its name to see it.'); };
