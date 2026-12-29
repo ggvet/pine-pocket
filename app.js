@@ -391,6 +391,17 @@ function applyScale() { PS().applyOptions({mode: S.scale.log ? 1 : 0}); PS().set
 function scaleBar() { const s = S.scale; $('sauto').textContent = s.auto !== false ? 'Auto' : 'Manual'; $('sauto').setAttribute('aria-pressed', s.auto !== false); $('slock').setAttribute('aria-pressed', !!s.lock); $('slog').setAttribute('aria-pressed', !!s.log); }
 const readRatio = () => { const r = PS().getVisibleRange?.(); lastBs = D.sp(); ratio = r ? (r.to - r.from) / D.H() * lastBs : null; };
 $('scale').addEventListener('click', () => uncross());
+/* full screen: only the chart, and without the browser's own bars where the browser allows it */
+const isFull = () => document.body.classList.contains('full'), fsEl = () => document.fullscreenElement || document.webkitFullscreenElement;
+function setFull(on) {
+  document.body.classList.toggle('full', on); const b = $('fulls'); b.setAttribute('aria-pressed', on); b.ariaLabel = on ? 'Exit full screen' : 'Full screen'; b.querySelector('path').setAttribute('d', on ? 'M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5' : 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5');
+  const h = document.documentElement; try { const r = on ? !fsEl() && (h.requestFullscreen ? h.requestFullscreen({navigationUI: 'hide'}) : h.webkitRequestFullscreen?.()) : fsEl() && (document.exitFullscreen || document.webkitExitFullscreen).call(document); r?.catch?.(() => {}); } catch {}
+  setTimeout(layout, 80);
+}
+$('fulls').onclick = () => setFull(!isFull());
+for (const t of ['fullscreenchange', 'webkitfullscreenchange']) document.addEventListener(t, () => { if (!fsEl() && isFull()) setFull(false); }); // leaving with the phone's Back gesture
+addEventListener('keydown', e => { if (e.key === 'Escape' && isFull() && !$('sheet').open) setFull(false); });
+setFull(false);
 $('sauto').onclick = () => { S.scale.auto = S.scale.auto === false; if (S.scale.auto) S.scale.lock = false; applyScale(); saveS(); toast(S.scale.auto ? 'Automatic: the price scale fits the visible bars, not the indicators' : 'Manual: drag the chart freely, or drag the price scale to stretch the bars'); };
 $('slog').onclick = () => { S.scale.log = !S.scale.log; if (S.scale.log) S.scale.lock = false; applyScale(); saveS(); };
 $('slock').onclick = () => { const s = S.scale; s.lock = !s.lock; if (s.lock) { s.auto = false; s.log = false; applyScale(); setTimeout(readRatio, 60); toast('Locked: zooming keeps the shape of the bars'); } else scaleBar(); saveS(); };
@@ -462,7 +473,7 @@ const nameOf = c => (c.match(/\b(?:indicator|strategy|library|study)\s*\(\s*(?:t
 const unique = n => { let k = n, i = 2; while (scripts.some(s => s.name === k)) k = `${n} (${i++})`; return k; };
 const make = (name, code) => { const s = {id: uid(), name: unique(name || nameOf(code) || 'Untitled'), code, at: Date.now(), hist: []}; scripts.unshift(s); put('scripts', s); return s; };
 function lib() {
-  const q = $('find').value.toLowerCase(), L = scripts.filter(s => (s.name + s.code).toLowerCase().includes(q)).sort((a, b) => b.at - a.at); $('count').textContent = q ? `${L.length} of ${scripts.length} scripts` : `${scripts.length} script${scripts.length === 1 ? '' : 's'}, no limit (app version 14)`;
+  const q = $('find').value.toLowerCase(), L = scripts.filter(s => (s.name + s.code).toLowerCase().includes(q)).sort((a, b) => b.at - a.at); $('count').textContent = q ? `${L.length} of ${scripts.length} scripts` : `${scripts.length} script${scripts.length === 1 ? '' : 's'}, no limit (app version 15)`;
   $('list').replaceChildren(...L.map(s => { const on = S.layers.find(l => l.sid === s.id), type = /\bstrategy\s*\(/.test(s.code) ? 'Strategy' : /\blibrary\s*\(/.test(s.code) ? 'Library' : 'Indicator';
     const o = el('button', {className: 'o'}, el('b', {textContent: s.name}), el('small', {textContent: `${type}, edited ${new Date(s.at).toLocaleDateString(undefined, {day: 'numeric', month: 'short', year: 'numeric'})}`})); o.onclick = () => openScript(s.id);
     const a = el('button', {className: 'a' + (on ? ' on' : ''), textContent: on ? 'On chart' : 'Add to chart'}); a.onclick = async () => { if (on) return void go('chart'); const l = addLayer(s); go('chart'); await runLayer(l); drawCandles(); legend(); if (l.err) toast('This script has an error. Tap its name to see it.'); };
@@ -554,7 +565,7 @@ $('hist').onclick = () => { if (!cur) return; flush(); sheet('History', el('p', 
 addEventListener('pagehide', flush); document.addEventListener('visibilitychange', () => document.hidden && flush());
 
 /* ---------- tabs and start ---------- */
-function go(v) { if (v !== 'edit') flush(); if (v === 'edit' && !cur) { const s = byId(S.open) || scripts[0]; if (s) return openScript(s.id); v = 'lib'; toast('Create a script first.'); } for (const k of ['chart', 'lib', 'edit']) $('v-' + k).hidden = k !== v; for (const b of document.querySelectorAll('nav [data-v]')) b.setAttribute('aria-selected', b.dataset.v === v); if (v === 'lib') { if (cur && !byId(cur.id)) cur = null; lib(); } }
+function go(v) { if (v !== 'chart' && isFull()) setFull(false); if (v !== 'edit') flush(); if (v === 'edit' && !cur) { const s = byId(S.open) || scripts[0]; if (s) return openScript(s.id); v = 'lib'; toast('Create a script first.'); } for (const k of ['chart', 'lib', 'edit']) $('v-' + k).hidden = k !== v; for (const b of document.querySelectorAll('nav [data-v]')) b.setAttribute('aria-selected', b.dataset.v === v); if (v === 'lib') { if (cur && !byId(cur.id)) cur = null; lib(); } }
 for (const b of document.querySelectorAll('nav [data-v]')) b.onclick = () => { if (cur && !byId(cur.id)) cur = null; go(b.dataset.v); };
 (async () => {
   tfbar(); go('chart'); db = await openDb(); storeOK = !!db;
@@ -566,6 +577,6 @@ for (const b of document.querySelectorAll('nav [data-v]')) b.onclick = () => { i
 })();
 if ('serviceWorker' in navigator && location.protocol === 'https:' && !window.claude) { const had = navigator.serviceWorker.controller; navigator.serviceWorker.register('sw.js', {updateViaCache: 'none'}).then(r => document.addEventListener('visibilitychange', () => document.hidden || r.update().catch(() => {}))).catch(() => {});
   // A new version starts by itself, but never while something is being typed, drawn or read in a panel.
-  let ready = false; const swap = () => { if (ready && !D.tool && !D.grab && !$('sheet').open && $('v-edit').hidden) { ready = false; flush(); setTimeout(() => location.reload(), 300); } };
+  let ready = false; const swap = () => { if (ready && !D.tool && !D.grab && !$('sheet').open && !isFull() && $('v-edit').hidden) { ready = false; flush(); setTimeout(() => location.reload(), 300); } };
   navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) { ready = true; swap(); setInterval(swap, 3000); } }); }
 }
