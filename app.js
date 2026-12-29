@@ -436,7 +436,7 @@ const nameOf = c => (c.match(/\b(?:indicator|strategy|library|study)\s*\(\s*(?:t
 const unique = n => { let k = n, i = 2; while (scripts.some(s => s.name === k)) k = `${n} (${i++})`; return k; };
 const make = (name, code) => { const s = {id: uid(), name: unique(name || nameOf(code) || 'Untitled'), code, at: Date.now(), hist: []}; scripts.unshift(s); put('scripts', s); return s; };
 function lib() {
-  const q = $('find').value.toLowerCase(), L = scripts.filter(s => (s.name + s.code).toLowerCase().includes(q)).sort((a, b) => b.at - a.at); $('count').textContent = q ? `${L.length} of ${scripts.length} scripts` : `${scripts.length} script${scripts.length === 1 ? '' : 's'}, no limit (app version 9)`;
+  const q = $('find').value.toLowerCase(), L = scripts.filter(s => (s.name + s.code).toLowerCase().includes(q)).sort((a, b) => b.at - a.at); $('count').textContent = q ? `${L.length} of ${scripts.length} scripts` : `${scripts.length} script${scripts.length === 1 ? '' : 's'}, no limit (app version 11)`;
   $('list').replaceChildren(...L.map(s => { const on = S.layers.find(l => l.sid === s.id), type = /\bstrategy\s*\(/.test(s.code) ? 'Strategy' : /\blibrary\s*\(/.test(s.code) ? 'Library' : 'Indicator';
     const o = el('button', {className: 'o'}, el('b', {textContent: s.name}), el('small', {textContent: `${type}, edited ${new Date(s.at).toLocaleDateString(undefined, {day: 'numeric', month: 'short', year: 'numeric'})}`})); o.onclick = () => openScript(s.id);
     const a = el('button', {className: 'a' + (on ? ' on' : ''), textContent: on ? 'On chart' : 'Add to chart'}); a.onclick = async () => { if (on) return void go('chart'); const l = addLayer(s); go('chart'); await runLayer(l); drawCandles(); legend(); if (l.err) toast('This script has an error. Tap its name to see it.'); };
@@ -461,6 +461,45 @@ function addPasted(raw) {
 }
 function pasteSheet(val = '', msg = '') { const i = el('textarea', {id: 'pin', className: 'ta', value: val, style: 'min-height:220px', placeholder: 'Paste the script here'}); sheet('Paste a script', ...(msg ? [el('p', {className: 'dn', textContent: msg})] : []), i, btn('Add to library', () => addPasted(i.value), 'go')); }
 $('pasteb').onclick = async () => { let t = ''; try { t = await navigator.clipboard.readText(); } catch {} t.trim() ? addPasted(t) : pasteSheet(); };
+// Scripts kept on GitHub: in the person's private repository when one is connected, otherwise in the app's own public one, folder "scripts".
+// The key is stored on this device only, sent to api.github.com only, and left out of backups.
+const repoName = f => f.replace(/\.pine$/i, '').split('/').pop();
+let gh = null;
+const ghGet = async (path, raw) => {
+  let r; try { r = await fetch(`https://api.github.com/repos/${gh.repo}${path}`, {cache: 'no-store', headers: {Authorization: 'Bearer ' + gh.key, Accept: raw ? 'application/vnd.github.raw+json' : 'application/vnd.github+json'}}); } catch { throw new Error('No connection to GitHub.'); }
+  if (r.ok) return r; throw Object.assign(new Error(r.status === 401 ? 'GitHub did not accept the key. It may have expired: create a new one.' : r.status === 404 ? `The key cannot read ${gh.repo}. Check the name, and that the key covers this repository with Contents: Read-only.` : r.status === 403 || r.status === 429 ? 'GitHub refused the request. Check the key\'s permissions, or try again in a few minutes.' : 'GitHub did not answer (' + r.status + ').'), {status: r.status});
+};
+async function repoFiles() {
+  if (gh) { let t; try { t = await (await ghGet('/git/trees/HEAD?recursive=1')).json(); } catch (e) { if (e.status === 409) return []; throw e; } return t.tree.filter(f => f.type === 'blob' && /\.pine$/i.test(f.path)).map(f => ({name: f.path.split('/').pop(), path: f.path})); }
+  const own = location.hostname.match(/^([\w-]+)\.github\.io$/), repo = location.pathname.split('/')[1];
+  if (own && repo) try { const r = await fetch(`https://api.github.com/repos/${own[1]}/${repo}/contents/scripts`, {cache: 'no-store'}); if (r.status === 404) return []; if (r.ok) return (await r.json()).filter(f => f.type === 'file' && /\.pine$/i.test(f.name)).map(f => ({name: f.name, url: f.download_url})); } catch {}
+  const r = await fetch('scripts/index.json', {cache: 'no-store'}); if (!r.ok) return []; return (await r.json()).map(name => ({name, url: 'scripts/' + encodeURIComponent(name)}));
+}
+function ghSheet() {
+  const own = (location.hostname.match(/^([\w-]+)\.github\.io$/) || [])[1] || '', r = el('input', {id: 'ghrepo', value: gh?.repo || (own ? own + '/pine-scripts' : ''), placeholder: 'owner/repository', autocapitalize: 'off', autocomplete: 'off', spellcheck: false}), k = el('input', {id: 'ghkey', type: 'password', placeholder: gh ? 'Saved. Paste a new one to replace it' : 'github_pat_…', autocomplete: 'off'}), msg = el('p', {className: 's'});
+  const go = btn('Connect', async () => {
+    const repo = r.value.trim().replace(/^https?:\/\/github\.com\//, '').replace(/(\.git)?\/?$/, ''), key = k.value.trim() || gh?.key || ''; if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) return void (msg.textContent = 'Write the repository as owner/name.'); if (!key) return void (msg.textContent = 'Paste the key first.');
+    const was = gh; gh = {repo, key}; go.disabled = true; msg.className = 's'; msg.textContent = 'Checking…';
+    try { const info = await (await ghGet('')).json(); await repoFiles(); gh = {repo: info.full_name, key}; put('kv', gh, 'github'); toast(info.private ? 'Private repository connected' : 'Connected, but this repository is public'); $('repob').onclick(); } catch (e) { gh = was; go.disabled = false; msg.className = 'dn'; msg.textContent = e.message; }
+  }, 'go');
+  sheet('Private repository', el('p', {className: 's', textContent: 'Reads your scripts from a private GitHub repository with a read-only key. The key stays in this browser and is not included in backups.'}), lab('Repository', r), lab('Key', k),
+    el('a', {href: `https://github.com/settings/personal-access-tokens/new?name=Pine+Pocket&description=Read+my+Pine+scripts&expires_in=365&contents=read${own ? '&target_name=' + own : ''}`, target: '_blank', rel: 'noopener', textContent: 'Create the key on GitHub', style: 'color:var(--act);padding:8px 0'}), msg, go,
+    ...(gh ? [btn('Disconnect and delete the key', () => { gh = null; tx('kv', 'readwrite', o => o.delete('github')); toast('Key deleted from this browser'); $('repob').onclick(); }, 'bad')] : []));
+}
+async function repoGet(f) { // adds the script, or updates the copy that came from the same file; the previous code stays in History
+  const r = f.path ? await ghGet('/contents/' + f.path.split('/').map(encodeURIComponent).join('/'), true) : await fetch(f.url, {cache: 'no-store'}); if (!r.ok) throw new Error('The script could not be downloaded.'); const code = await r.text(), old = scripts.find(s => s.repo === f.name) || scripts.find(s => s.code.trim() === code.trim());
+  if (!old) { const s = make(repoName(f.name), code); s.repo = f.name; put('scripts', s); return [s, 'added']; }
+  old.repo = f.name; const same = old.code.trim() === code.trim(); if (!same) { old.hist = [{at: Date.now(), code: old.code}, ...old.hist].slice(0, 30); old.code = code; old.at = Date.now(); if (cur === old) { $('code').value = code; paint(); } } put('scripts', old); return [old, same ? 'already up to date' : 'updated'];
+}
+async function onChart(s) { let l = S.layers.find(x => x.sid === s.id); if (!l) l = addLayer(s); l.on = true; saveS(); go('chart'); legend(); await runLayer(l); drawCandles(); legend(); if (l.err) toast('This script has an error. Tap its name to see it.'); }
+$('repob').onclick = async () => {
+  sheet('Scripts on GitHub', el('p', {className: 's', textContent: 'Loading…'})); let L; try { L = await repoFiles(); } catch (e) { return sheet('Scripts on GitHub', el('p', {textContent: e.message}), btn('Repository settings', ghSheet)); }
+  sheet('Scripts on GitHub', ...L.map(f => { const have = scripts.some(s => s.repo === f.name), a = el('button', {}, el('b', {textContent: repoName(f.name)}), el('small', {textContent: have ? 'In your library' : 'Not in your library'})), b = btn(have ? 'Update' : 'Add', async () => { b.disabled = true; try { const [s, what] = await repoGet(f); shut(); lib(); await onChart(s); if (!S.layers.find(x => x.sid === s.id)?.err) toast(`${s.name}: ${what}`); } catch (e) { b.disabled = false; toast(e.message); } }); a.onclick = () => b.onclick(); return el('div', {className: 'li'}, a, b); }),
+    ...(L.length ? [] : [el('p', {textContent: 'No scripts there yet.'})]), el('p', {className: 's', textContent: gh ? `From ${gh.repo}. Every .pine file there is listed.` : 'From the public repository of this app, folder "scripts". Anyone can read these files.'}), btn(gh ? 'Repository settings' : 'Connect a private repository', ghSheet, gh ? '' : 'go'));
+};
+// A link ending in #add-NAME installs that repository script and puts it on the chart.
+async function fromLink() { const m = location.hash.match(/^#add-([\w.-]+)$/); if (!m) return; history.replaceState(null, '', location.pathname); try { const f = (await repoFiles()).find(x => repoName(x.name) === m[1]); if (!f) return toast('That script is not in the repository.'); const [s, what] = await repoGet(f); await onChart(s); if (!S.layers.find(x => x.sid === s.id)?.err) toast(`${s.name}: ${what}`); } catch (e) { toast(e.message); } }
+addEventListener('hashchange', fromLink);
 $('impb').onclick = () => pick('', async fs => { let n = 0, bad = 0; for (const f of fs) { const t = await f.text(); if (/\.json$/i.test(f.name)) { try { const J = JSON.parse(t), ids = {}; for (const s of J.scripts) if (typeof s.code === 'string') { const o = scripts.find(x => x.name === s.name && x.code === s.code); if (o) { ids[s.id] = o.id; continue; } ids[s.id] = make(String(s.name || ''), s.code).id; n++; } for (const L of J.layouts || []) if (L.id && Array.isArray(L.draws) && Array.isArray(L.layers) && !layouts.some(x => x.id === L.id)) layouts.push({...L, layers: L.layers.map(x => ({...x, sid: ids[x.sid] || x.sid}))}); saveL(); for (const k in J.drawings || {}) { const had = k === D.symbol ? D.list : await kvGet('draw:' + k); if (had?.length || !Array.isArray(J.drawings[k])) continue; await put('kv', J.drawings[k], 'draw:' + k); if (k === D.symbol) { D.list = J.drawings[k]; D.req(); } } } catch { bad++; } } else { make(f.name.replace(/\.[^.]+$/, ''), t); n++; } } lib(); toast(`${n} script${n === 1 ? '' : 's'} imported` + (bad ? `, ${bad} file${bad === 1 ? '' : 's'} not readable` : '')); });
 
 /* ---------- editor ---------- */
@@ -493,11 +532,11 @@ function go(v) { if (v !== 'edit') flush(); if (v === 'edit' && !cur) { const s 
 for (const b of document.querySelectorAll('nav [data-v]')) b.onclick = () => { if (cur && !byId(cur.id)) cur = null; go(b.dataset.v); };
 (async () => {
   tfbar(); go('chart'); db = await openDb(); storeOK = !!db;
-  if (db) { scripts = await tx('scripts', 'readonly', o => o.getAll()) || []; sets = await tx('data', 'readonly', o => o.getAll()) || []; const s = await kvGet('state'); if (s) S = {...S, ...s}; layouts = await kvGet('layouts') || []; tdKey = await kvGet('tdkey') || ''; const y = await kvGet('symbols2'); symbols = y?.l || []; if (!y || Date.now() - y.at > 432e5) setTimeout(loadSymbols, symbols.length ? 4000 : 0); navigator.storage?.persist?.().catch(() => {}); }
+  if (db) { scripts = await tx('scripts', 'readonly', o => o.getAll()) || []; sets = await tx('data', 'readonly', o => o.getAll()) || []; const s = await kvGet('state'); if (s) S = {...S, ...s}; layouts = await kvGet('layouts') || []; tdKey = await kvGet('tdkey') || ''; gh = await kvGet('github') || null; const y = await kvGet('symbols2'); symbols = y?.l || []; if (!y || Date.now() - y.at > 432e5) setTimeout(loadSymbols, symbols.length ? 4000 : 0); navigator.storage?.persist?.().catch(() => {}); }
   const first = !scripts.length && !(db && await tx('kv', 'readonly', o => o.get('seeded')));
   if (first) { [...STARTERS].reverse().forEach(s => make(s.name, s.code)); S.layers = scripts.slice(0, 2).map(s => ({id: uid(), sid: s.id, inputs: {}, on: true})); put('kv', 1, 'seeded'); }
   S.layers = S.layers.filter(l => byId(l.sid)).map(l => ({...l, busy: false, err: null})); if (!storeOK) toast('This browser blocks storage, so scripts will not be kept. Back them up before closing.');
-  if (!db) loadSymbols(); S.scale ||= {}; await load();
+  if (!db) loadSymbols(); S.scale ||= {}; await load(); fromLink();
 })();
 if ('serviceWorker' in navigator && location.protocol === 'https:' && !window.claude) { const had = navigator.serviceWorker.controller; navigator.serviceWorker.register('sw.js', {updateViaCache: 'none'}).then(r => document.addEventListener('visibilitychange', () => document.hidden || r.update().catch(() => {}))).catch(() => {});
   // A new version starts by itself, but never while something is being typed, drawn or read in a panel.
