@@ -121,12 +121,13 @@ function show(layer, raw) {
   const off = !shown(layer);
   if (R.overlay) v.draws[0].set(off ? null : pick(true), bars, tfMs(S.tf)); else { v.draws[0].set(off ? null : pick(false), bars, tfMs(S.tf)); v.draws[1].set(off ? null : pick(true), bars, tfMs(S.tf)); }
   const bc = R.plots.find(p => styleOf(p) === 'barcolor'); v.bar = bc ? i => po(bc)(i).color : null;
-  v.tables.forEach(t => t.remove()); v.tables = off ? [] : (D.tables || []).filter(t => t.cells).map(t => table(t, v));
+  v.tables.forEach(t => t.remove()); v.tables = off ? [] : (D.tables || []).filter(t => t.cells && t.cells.some(r => (r || []).some(Boolean))).map(t => table(t, v));
 }
 function table(t, v) {
   const e = el('table', {className: 'tb'}), P = String(t.position || 'top_right').replace('position_', '').split('_');
   if (t.bgcolor) e.style.background = t.bgcolor; if (t.frame_width) e.style.border = `${t.frame_width}px solid ${t.frame_color || C.line}`;
-  const R = t.cells; // rows of cells
+  const used = t.cells.map(r => (r || []).some(Boolean)), cols = t.cells.reduce((m, r) => { (r || []).forEach((c, i) => c && m.add(i)); return m; }, new Set()), R = t.cells.filter((r, i) => used[i]).map(r => (r || []).filter((c, i) => cols.has(i))); // rows and columns never written to are not drawn
+  if (R.length > 8) e.classList.add('big');
   for (const row of R) { const tr = el('tr'); for (const c of row || []) { if (c && c._merged && !(c._merge_parent === null)) continue; const td = el('td', {textContent: c?.text ?? ''}); if (c?.bgcolor) td.style.background = c.bgcolor; td.style.color = c?.text_color || C.ink; td.style.textAlign = c?.text_halign || 'center'; if (t.border_width) td.style.border = `${t.border_width}px solid ${t.border_color || C.line}`; tr.append(td); } e.append(tr); }
   e._pos = P; e._v = v; $('wrap').append(e); return e;
 }
@@ -137,7 +138,7 @@ function layout() {
   const ps = chart.panes(), tops = []; let y = 0; for (const p of ps) { tops.push(y); y += p.getHeight() + 1; }
   const rw = chart.priceScale('right').width(); $('scale').style.right = rw + 6 + 'px'; $('scale').style.top = (ps[0]?.getHeight() || 0) - 40 + 'px';
   for (const [e, own] of legs) { let k = 0; try { k = own ? own.getPane().paneIndex() : 0; } catch {} e.style.top = (tops[k] || 0) + 4 + 'px'; }
-  for (const v of Object.values(V)) for (const e of v.tables) { let k = 0; try { k = v.R.overlay ? 0 : v.own.getPane().paneIndex(); } catch {} const h = ps[k]?.getHeight() || 0, [a, b] = e._pos; const under = a === 'top' ? Math.max(0, ...legs.filter(([, own]) => { try { return (own ? own.getPane().paneIndex() : 0) === k; } catch { return false; } }).map(([q]) => q.offsetHeight)) : 0; e.style.top = (tops[k] || 0) + (a === 'top' ? 8 + under : a === 'bottom' ? h - e.offsetHeight - 6 : (h - e.offsetHeight) / 2) + 'px'; if (b === 'left') e.style.left = '6px'; else if (b === 'center') { e.style.left = '50%'; e.style.transform = 'translateX(-50%)'; } else e.style.right = rw + 6 + 'px'; }
+  for (const v of Object.values(V)) for (const e of v.tables) { let k = 0; try { k = v.R.overlay ? 0 : v.own.getPane().paneIndex(); } catch {} const h = ps[k]?.getHeight() || 0, [a, b] = e._pos; const under = a === 'top' ? Math.max(0, ...legs.filter(([, own]) => { try { return (own ? own.getPane().paneIndex() : 0) === k; } catch { return false; } }).map(([q]) => q.offsetHeight)) : 0; e.style.top = (tops[k] || 0) + (a === 'top' ? 8 + under : a === 'bottom' ? h - e.offsetHeight - (k === 0 && b !== 'left' ? 46 : 6) : (h - e.offsetHeight) / 2) + 'px'; if (b === 'left') e.style.left = '6px'; else if (b === 'center') { e.style.left = '50%'; e.style.transform = 'translateX(-50%)'; } else e.style.right = rw + 6 + 'px'; }
 }
 function legend() {
   legs.forEach(l => l[0].remove()); legs = []; for (const v of Object.values(V)) v.leg = null;
@@ -436,7 +437,7 @@ const nameOf = c => (c.match(/\b(?:indicator|strategy|library|study)\s*\(\s*(?:t
 const unique = n => { let k = n, i = 2; while (scripts.some(s => s.name === k)) k = `${n} (${i++})`; return k; };
 const make = (name, code) => { const s = {id: uid(), name: unique(name || nameOf(code) || 'Untitled'), code, at: Date.now(), hist: []}; scripts.unshift(s); put('scripts', s); return s; };
 function lib() {
-  const q = $('find').value.toLowerCase(), L = scripts.filter(s => (s.name + s.code).toLowerCase().includes(q)).sort((a, b) => b.at - a.at); $('count').textContent = q ? `${L.length} of ${scripts.length} scripts` : `${scripts.length} script${scripts.length === 1 ? '' : 's'}, no limit (app version 11)`;
+  const q = $('find').value.toLowerCase(), L = scripts.filter(s => (s.name + s.code).toLowerCase().includes(q)).sort((a, b) => b.at - a.at); $('count').textContent = q ? `${L.length} of ${scripts.length} scripts` : `${scripts.length} script${scripts.length === 1 ? '' : 's'}, no limit (app version 12)`;
   $('list').replaceChildren(...L.map(s => { const on = S.layers.find(l => l.sid === s.id), type = /\bstrategy\s*\(/.test(s.code) ? 'Strategy' : /\blibrary\s*\(/.test(s.code) ? 'Library' : 'Indicator';
     const o = el('button', {className: 'o'}, el('b', {textContent: s.name}), el('small', {textContent: `${type}, edited ${new Date(s.at).toLocaleDateString(undefined, {day: 'numeric', month: 'short', year: 'numeric'})}`})); o.onclick = () => openScript(s.id);
     const a = el('button', {className: 'a' + (on ? ' on' : ''), textContent: on ? 'On chart' : 'Add to chart'}); a.onclick = async () => { if (on) return void go('chart'); const l = addLayer(s); go('chart'); await runLayer(l); drawCandles(); legend(); if (l.err) toast('This script has an error. Tap its name to see it.'); };
