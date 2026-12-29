@@ -136,29 +136,40 @@ function table(t, v) {
 let legs = [], hover = null;
 function layout() {
   const ps = chart.panes(), tops = []; let y = 0; for (const p of ps) { tops.push(y); y += p.getHeight() + 1; }
-  const rw = chart.priceScale('right').width(); $('scale').style.right = rw + 6 + 'px'; $('scale').style.top = (ps[0]?.getHeight() || 0) - 40 + 'px';
+  const rw = chart.priceScale('right').width(); $('scale').style.right = $('latest').style.right = rw + 6 + 'px'; $('latest').style.top = (ps[0]?.getHeight() || 0) - 86 + 'px'; $('scale').style.top = (ps[0]?.getHeight() || 0) - 40 + 'px';
   for (const [e, own] of legs) { let k = 0; try { k = own ? own.getPane().paneIndex() : 0; } catch {} e.style.top = (tops[k] || 0) + 4 + 'px'; }
   for (const v of Object.values(V)) for (const e of v.tables) { let k = 0; try { k = v.R.overlay ? 0 : v.own.getPane().paneIndex(); } catch {} const h = ps[k]?.getHeight() || 0, [a, b] = e._pos; const under = a === 'top' ? Math.max(0, ...legs.filter(([, own]) => { try { return (own ? own.getPane().paneIndex() : 0) === k; } catch { return false; } }).map(([q]) => q.offsetHeight)) : 0; e.style.top = (tops[k] || 0) + (a === 'top' ? 8 + under : a === 'bottom' ? h - e.offsetHeight - (k === 0 && b !== 'left' ? 46 : 6) : (h - e.offsetHeight) / 2) + 'px'; if (b === 'left') e.style.left = '6px'; else if (b === 'center') { e.style.left = '50%'; e.style.transform = 'translateX(-50%)'; } else e.style.right = rw + 6 + 'px'; }
 }
 function legend() {
   legs.forEach(l => l[0].remove()); legs = []; for (const v of Object.values(V)) v.leg = null;
   const main = el('div', {className: 'leg'}); $('wrap').append(main); legs.push([main, null]);
-  for (const l of S.layers) {
+  const folded = S.names === false;
+  for (const l of folded ? [] : S.layers) {
     const v = V[l.id], s = byId(l.sid); if (!s) continue;
     const b = el('button', {textContent: v?.R?.title || s.name, className: shown(l) ? '' : 'off'}); if (l.err) { b.classList.add('dn'); b.textContent += ': error'; } else if (l.busy && !v) b.textContent += ' …';
     if (v && !l.err && shown(l) && l.vals !== false) { const box = el('span'); b.append(box); v.leg = box; }
     b.onclick = () => layerSheet(l);
     if (v && !v.R.overlay && !l.err) { const d = el('div', {className: 'leg'}, b); $('wrap').append(d); legs.push([d, v.own]); } else main.append(b);
   }
+  // Arrow under the names: hides or shows them on every pane. Red while a hidden script has an error.
+  if (S.layers.length) { const f = el('button', {className: 'fold' + (folded && S.layers.some(l => l.err) ? ' dn' : ''), ariaLabel: folded ? 'Show script names' : 'Hide script names'}); f.innerHTML = `<svg viewBox="0 0 24 24"><path d="${folded ? 'M6 9l6 6 6-6' : 'M6 15l6-6 6 6'}"/></svg>`; if (folded) f.append(String(S.layers.length)); f.setAttribute('aria-expanded', !folded); f.onclick = () => { S.names = folded; saveS(); legend(); uncross(); }; main.append(f); }
   values(); layout();
 }
+// Tapping a button over the chart must not leave the crosshair, and the old bar's price, behind it.
+const uncross = () => { for (const t of [0, 60, 350]) setTimeout(() => { chart.clearCrosshairPosition(); hover = null; values(); }, t); };
+// Appears when the newest bar is off screen, and goes back to it.
+function latest() { const r = chart.timeScale().getVisibleLogicalRange(); $('latest').hidden = !r || !bars.length || r.to >= bars.length - 1 && r.from <= bars.length - 1; }
+$('latest').onclick = () => {
+  const p = chart.priceScale('right'), r = p.getVisibleRange?.(), px = bars[bars.length - 1].close; chart.timeScale().scrollToRealTime(); uncross();
+  if (S.scale.auto === false && r && (px > r.to || px < r.from) && !S.scale.log) { const h = (r.to - r.from) / 2; p.setVisibleRange({from: px - h, to: px + h}); } // with a manual scale, bring the price back into view too
+};
 function values() {
   const i = hover ?? bars.length - 1;
   for (const l of S.layers) { const v = V[l.id]; if (!v?.leg) continue; v.leg.replaceChildren(...v.R.plots.filter(p => p.o.display !== 'none' && !/shape|char|fill|background|barcolor|hline|candle|bar$/.test(p.o.style || '') && typeof p.v[i] === 'number').filter((p, k, A) => { const key = q => fmt(q.v[i]) + (((q.same ? q.po : q.po[i]) || {}).color || ''); return A.findIndex(q => key(q) === key(p)) === k; }).slice(0, 4).map(p => { const e = el('i', {textContent: fmt(p.v[i])}); e.style.color = ((p.same ? p.po : p.po[i]) || {}).color || ''; return e; })); }
   const b = bars[i], p = bars[i - 1]; if (!b) return; const ch = p ? (b.close / p.close - 1) * 100 : 0, d = decimals(info.tick);
   $('px').replaceChildren(b.close.toLocaleString(undefined, {minimumFractionDigits: d, maximumFractionDigits: d}), el('small', {className: ch >= 0 ? 'up' : 'dn', textContent: (ch >= 0 ? '+' : '') + ch.toFixed(2) + '% this bar'}));
 }
-chart.timeScale().subscribeVisibleLogicalRangeChange(() => { clearTimeout(edgeT); edgeT = setTimeout(edge, 150); }); let edgeT;
+chart.timeScale().subscribeVisibleLogicalRangeChange(() => { latest(); clearTimeout(edgeT); edgeT = setTimeout(edge, 150); }); let edgeT;
 chart.subscribeCrosshairMove(m => { const i = m.time !== undefined && m.logical !== undefined ? Math.round(m.logical) : null; hover = i !== null && i >= 0 && i < bars.length ? i : null; values(); });
 setInterval(() => { if (!$('v-chart').hidden && !document.hidden) layout(); }, 400);
 
@@ -366,6 +377,7 @@ const PS = () => chart.priceScale('right'); let ratio = null, lastBs = 0;
 function applyScale() { PS().applyOptions({mode: S.scale.log ? 1 : 0}); PS().setAutoScale ? PS().setAutoScale(S.scale.auto !== false) : PS().applyOptions({autoScale: S.scale.auto !== false}); scaleBar(); }
 function scaleBar() { const s = S.scale; $('sauto').textContent = s.auto !== false ? 'Auto' : 'Manual'; $('sauto').setAttribute('aria-pressed', s.auto !== false); $('slock').setAttribute('aria-pressed', !!s.lock); $('slog').setAttribute('aria-pressed', !!s.log); }
 const readRatio = () => { const r = PS().getVisibleRange?.(); lastBs = D.sp(); ratio = r ? (r.to - r.from) / D.H() * lastBs : null; };
+$('scale').addEventListener('click', () => uncross());
 $('sauto').onclick = () => { S.scale.auto = S.scale.auto === false; if (S.scale.auto) S.scale.lock = false; applyScale(); saveS(); toast(S.scale.auto ? 'Automatic: the price scale fits the visible bars, not the indicators' : 'Manual: drag the chart freely, or drag the price scale to stretch the bars'); };
 $('slog').onclick = () => { S.scale.log = !S.scale.log; if (S.scale.log) S.scale.lock = false; applyScale(); saveS(); };
 $('slock').onclick = () => { const s = S.scale; s.lock = !s.lock; if (s.lock) { s.auto = false; s.log = false; applyScale(); setTimeout(readRatio, 60); toast('Locked: zooming keeps the shape of the bars'); } else scaleBar(); saveS(); };
@@ -437,7 +449,7 @@ const nameOf = c => (c.match(/\b(?:indicator|strategy|library|study)\s*\(\s*(?:t
 const unique = n => { let k = n, i = 2; while (scripts.some(s => s.name === k)) k = `${n} (${i++})`; return k; };
 const make = (name, code) => { const s = {id: uid(), name: unique(name || nameOf(code) || 'Untitled'), code, at: Date.now(), hist: []}; scripts.unshift(s); put('scripts', s); return s; };
 function lib() {
-  const q = $('find').value.toLowerCase(), L = scripts.filter(s => (s.name + s.code).toLowerCase().includes(q)).sort((a, b) => b.at - a.at); $('count').textContent = q ? `${L.length} of ${scripts.length} scripts` : `${scripts.length} script${scripts.length === 1 ? '' : 's'}, no limit (app version 12)`;
+  const q = $('find').value.toLowerCase(), L = scripts.filter(s => (s.name + s.code).toLowerCase().includes(q)).sort((a, b) => b.at - a.at); $('count').textContent = q ? `${L.length} of ${scripts.length} scripts` : `${scripts.length} script${scripts.length === 1 ? '' : 's'}, no limit (app version 13)`;
   $('list').replaceChildren(...L.map(s => { const on = S.layers.find(l => l.sid === s.id), type = /\bstrategy\s*\(/.test(s.code) ? 'Strategy' : /\blibrary\s*\(/.test(s.code) ? 'Library' : 'Indicator';
     const o = el('button', {className: 'o'}, el('b', {textContent: s.name}), el('small', {textContent: `${type}, edited ${new Date(s.at).toLocaleDateString(undefined, {day: 'numeric', month: 'short', year: 'numeric'})}`})); o.onclick = () => openScript(s.id);
     const a = el('button', {className: 'a' + (on ? ' on' : ''), textContent: on ? 'On chart' : 'Add to chart'}); a.onclick = async () => { if (on) return void go('chart'); const l = addLayer(s); go('chart'); await runLayer(l); drawCandles(); legend(); if (l.err) toast('This script has an error. Tap its name to see it.'); };
