@@ -516,7 +516,7 @@ async function repoFiles() {
   const r = await fetch('scripts/index.json', {cache: 'no-store'}); if (!r.ok) return []; return (await r.json()).map(name => ({name, url: 'scripts/' + encodeURIComponent(name)}));
 }
 // Market data collected daily in the connected repository. The last copy is kept on the device and refreshed at most once an hour.
-const useMine = b => { mineRaw = b; Src.setMine(b); symbols = withMine(symbols); wk?.postMessage({op: 'mine', data: b}); };
+const useMine = b => { mineRaw = b; Src.setMine(b); symbols = withMine(symbols); wk?.postMessage({op: 'mine', data: b}); if (asked && asked === aw) awSend({op: 'mine', data: b}); };
 let mineAt = 0;
 async function loadMine(force) {
   if (!gh || !force && Date.now() - mineAt < 36e5) return; const repo = gh.repo; mineAt = Date.now();
@@ -529,11 +529,11 @@ function ghSheet() {
   const go = btn('Connect', async () => {
     const repo = r.value.trim().replace(/^https?:\/\/github\.com\//, '').replace(/(\.git)?\/?$/, ''), key = k.value.trim() || gh?.key || ''; if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) return void (msg.textContent = 'Write the repository as owner/name.'); if (!key) return void (msg.textContent = 'Paste the key first.');
     const was = gh; gh = {repo, key}; go.disabled = true; msg.className = 's'; msg.textContent = 'Checking…';
-    try { const info = await (await ghGet('')).json(); await repoFiles(); gh = {repo: info.full_name, key}; put('kv', gh, 'github'); if (was?.repo !== gh.repo) { useMine(null); tx('kv', 'readwrite', o => o.delete('mine')); } loadMine(true); toast(info.private ? 'Private repository connected' : 'Connected, but this repository is public'); $('repob').onclick(); } catch (e) { gh = was; go.disabled = false; msg.className = 'dn'; msg.textContent = e.message; }
+    try { const info = await (await ghGet('')).json(); await repoFiles(); gh = {repo: info.full_name, key}; put('kv', gh, 'github'); if (was?.repo !== gh.repo) { useMine(null); tx('kv', 'readwrite', o => o.delete('mine')); dropAddon(); } loadMine(true); loadAddon(); toast(info.private ? 'Private repository connected' : 'Connected, but this repository is public'); $('repob').onclick(); } catch (e) { gh = was; go.disabled = false; msg.className = 'dn'; msg.textContent = e.message; }
   }, 'go');
   sheet('Private repository', el('p', {className: 's', textContent: 'Reads your scripts from a private GitHub repository with a read-only key. The key stays in this browser and is not included in backups.'}), lab('Repository', r), lab('Key', k),
     el('a', {href: `https://github.com/settings/personal-access-tokens/new?name=Pine+Pocket&description=Read+my+Pine+scripts&expires_in=365&contents=read${own ? '&target_name=' + own : ''}`, target: '_blank', rel: 'noopener', textContent: 'Create the key on GitHub', style: 'color:var(--act);padding:8px 0'}), msg, go,
-    ...(gh ? [btn('Disconnect and delete the key', () => { gh = null; useMine(null); tx('kv', 'readwrite', o => { o.delete('mine'); return o.delete('github'); }); toast('Key deleted from this browser'); $('repob').onclick(); }, 'bad')] : []));
+    ...(gh ? [btn('Disconnect and delete the key', () => { gh = null; useMine(null); dropAddon(); tx('kv', 'readwrite', o => { o.delete('mine'); return o.delete('github'); }); toast('Key deleted from this browser'); $('repob').onclick(); }, 'bad')] : []));
 }
 async function repoGet(f) { // adds the script, or updates the copy that came from the same file; the previous code stays in History
   const r = f.path ? await ghGet('/contents/' + f.path.split('/').map(encodeURIComponent).join('/'), true) : await fetch(f.url, {cache: 'no-store'}); if (!r.ok) throw new Error('The script could not be downloaded.'); const code = await r.text(), old = scripts.find(s => s.repo === f.name) || scripts.find(s => s.code.trim() === code.trim());
@@ -576,8 +576,46 @@ $('runb').onclick = async () => {
 $('hist').onclick = () => { if (!cur) return; flush(); sheet('History', el('p', {className: 's', textContent: 'A version is kept each time you tap Run, up to 30.'}), ...(cur.hist.length ? cur.hist.map(h => btn(new Date(h.at).toLocaleString(undefined, {dateStyle: 'medium', timeStyle: 'short'}) + `, ${h.code.split('\n').length} lines`, () => { if (cur.hist[0].code !== cur.code) cur.hist = [{at: Date.now(), code: cur.code}, ...cur.hist].slice(0, 30); code.value = h.code; edited(); flush(); shut(); toast('Version restored'); })) : [el('p', {textContent: 'No versions yet.'})])); };
 addEventListener('pagehide', flush); document.addEventListener('visibilitychange', () => document.hidden && flush());
 
+/* ---------- add-on: a tab that lives in the connected private repository ---------- */
+// pocket/addon.json there names a script and its files. The script runs in its own worker, after data.js, and sends a table to show: the app itself knows nothing about what it calculates.
+let addon = null, aw = null, aview = null, afil = {}, aset = null;
+const awSend = m => aw?.postMessage(m);
+async function addonStart() {
+  aw?.terminate(); aw = null; aview = null; $('scanb').hidden = !addon; if (!addon) { if (!$('v-scan').hidden) go('chart'); return; }
+  $('scanb').querySelector('span').textContent = addon.title; const src = await (await fetch('data.js')).text(); aw = new Worker(URL.createObjectURL(new Blob([src, '\n', addon.code], {type: 'text/javascript'})));
+  aw.onmessage = ({data: m}) => { if (m.op !== 'view') return; const v = m.view; for (const f of v.filters) afil[f.key] ??= f.first; aview = v; if (!$('v-scan').hidden) drawScan(); };
+  aw.onerror = e => { aview = {head: [], rows: [], filters: [], fields: [], status: 'The add-on stopped: ' + e.message}; if (!$('v-scan').hidden) drawScan(); };
+  if (!$('v-scan').hidden) addonAsk();
+}
+// Starts working the first time the tab is opened, then looks for newly closed candles once a minute while it is on screen.
+let asked = null; function addonAsk() { if (!aw) return; if (asked !== aw) { asked = aw; awSend({op: 'start', assets: addon.assets, set: aset, mine: mineRaw}); } else awSend({op: 'run'}); }
+setInterval(() => { if (!document.hidden && !$('v-scan').hidden) addonAsk(); }, 6e4);
+async function loadAddon() {
+  if (!gh) return; const repo = gh.repo;
+  try { const t = (await (await ghGet('/git/trees/HEAD?recursive=1')).json()).tree, sha = p => t.find(f => f.path === p)?.sha, raw = async p => (await ghGet('/contents/' + p.split('/').map(encodeURIComponent).join('/'), true));
+    if (!sha('pocket/addon.json')) { if (addon) { addon = null; tx('kv', 'readwrite', o => o.delete('addon')); addonStart(); } return; }
+    const man = await (await raw('pocket/addon.json')).json(); if (man.v !== 1) return; const ver = [man.script, ...man.assets].map(sha).join() + man.title; if (addon?.repo === repo && addon.ver === ver) return;
+    const code = await (await raw(man.script)).text(), assets = {}; for (const p of man.assets) assets[p] = await (await raw(p)).arrayBuffer(); if (gh?.repo !== repo) return;
+    addon = {repo, ver, title: String(man.title).slice(0, 12), code, assets}; put('kv', addon, 'addon'); await addonStart(); } catch {}
+}
+const dropAddon = () => { addon = null; tx('kv', 'readwrite', o => o.delete('addon')); addonStart(); };
+function drawScan() {
+  const v = aview; if (!v) { $('sstat').textContent = 'Starting…'; return; }
+  $('sstat').textContent = v.status || ''; $('sbar').hidden = !v.busy; $('sbar').firstElementChild.style.width = (v.progress || 0) * 100 + '%';
+  const pass = c => c.tags && v.filters.every(f => !afil[f.key].length || afil[f.key].includes(c.tags[f.key])), any = v.filters.some(f => afil[f.key].length);
+  const left = $('sfil').firstElementChild?.scrollLeft || 0, chips = el('div', {className: 'chips'}, ...v.filters.flatMap(f => f.opts.map(([k, t]) => { const on = afil[f.key].includes(k), b = btn(t, () => { afil[f.key] = on ? afil[f.key].filter(x => x !== k) : [...afil[f.key], k]; drawScan(); }); b.setAttribute('aria-pressed', on); return b; }))); $('sfil').replaceChildren(chips); chips.scrollLeft = left;
+  const rows = v.rows.map(r => ({...r, top: Math.max(0, ...r.cells.filter(pass).map(c => c.rank))})).filter(r => !any || r.top > 0).sort((a, b) => b.top - a.top);
+  const cell = (r, c) => { const on = !any || pass(c), b = el('button', {className: on && c.tone ? 't-' + c.tone : 'off', title: c.note || ''}, c.a, ...(c.b ? [el('small', {textContent: c.b})] : [])); if (!on && !c.tags) b.textContent = c.a; b.onclick = () => { S.symbol = r.id; S.tf = c.tf; go('chart'); load(); }; return el('td', {}, b); };
+  const y = $('sgrid').scrollTop; $('sgrid').replaceChildren(rows.length ? el('table', {}, el('thead', {}, el('tr', {}, el('th', {textContent: ''}), ...v.head.map(h => el('th', {textContent: h})))), el('tbody', {}, ...rows.map(r => el('tr', {}, el('th', {textContent: r.name}), ...r.cells.map(c => cell(r, c)))))) : el('p', {className: 's', textContent: v.busy ? 'Nothing matches yet.' : 'Nothing matches these filters now.'}), ...(v.help ? [el('p', {className: 's', textContent: v.help})] : [])); $('sgrid').scrollTop = y;
+}
+$('srun').onclick = () => addonAsk();
+$('sset').onclick = () => { if (!aview?.fields.length) return; const got = {}, box = el('div', {className: 'pane'}, ...aview.fields.map(f => { let val = f.value; got[f.key] = () => val; const w = el('div', {className: 'item'}, el('label', {textContent: f.label, htmlFor: 'af-' + f.key}));
+    if (f.type === 'many') { const c = el('div', {className: 'chips', id: 'af-' + f.key}), fill = () => c.replaceChildren(...f.opts.map(([k, t]) => { const on = val.includes(k), b = btn(t, () => { val = on ? val.filter(x => x !== k) : [...val, k]; fill(); }); b.setAttribute('aria-pressed', on); return b; })); fill(); w.append(c); }
+    else { const i = f.type === 'lines' ? el('textarea', {id: 'af-' + f.key, className: 'ta', value: val.join('\n'), style: 'min-height:170px'}) : el('input', {id: 'af-' + f.key, type: 'number', value: val, min: f.min, max: f.max}); got[f.key] = () => f.type === 'lines' ? i.value.split('\n') : +i.value; w.append(i); } return w; }));
+  const save = s => { aset = s; s ? put('kv', s, 'addonset') : tx('kv', 'readwrite', o => o.delete('addonset')); awSend({op: 'set', set: s}); shut(); };
+  sheet(addon.title + ' settings', box, el('div', {className: 'row'}, btn('Save', () => save(Object.fromEntries(Object.entries(got).map(([k, g]) => [k, g()]))), 'go'), btn('Use defaults', () => save(null)))); };
 /* ---------- tabs and start ---------- */
-function go(v) { if (v !== 'chart' && isFull()) setFull(false); if (v !== 'edit') flush(); if (v === 'edit' && !cur) { const s = byId(S.open) || scripts[0]; if (s) return openScript(s.id); v = 'lib'; toast('Create a script first.'); } for (const k of ['chart', 'lib', 'edit']) $('v-' + k).hidden = k !== v; for (const b of document.querySelectorAll('nav [data-v]')) b.setAttribute('aria-selected', b.dataset.v === v); if (v === 'lib') { if (cur && !byId(cur.id)) cur = null; lib(); } }
+function go(v) { if (v !== 'chart' && isFull()) setFull(false); if (v !== 'edit') flush(); if (v === 'edit' && !cur) { const s = byId(S.open) || scripts[0]; if (s) return openScript(s.id); v = 'lib'; toast('Create a script first.'); } for (const k of ['chart', 'scan', 'lib', 'edit']) $('v-' + k).hidden = k !== v; for (const b of document.querySelectorAll('nav [data-v]')) b.setAttribute('aria-selected', b.dataset.v === v); if (v === 'scan') { drawScan(); addonAsk(); } if (v === 'lib') { if (cur && !byId(cur.id)) cur = null; lib(); } }
 for (const b of document.querySelectorAll('nav [data-v]')) b.onclick = () => { if (cur && !byId(cur.id)) cur = null; go(b.dataset.v); };
 (async () => {
   tfbar(); go('chart'); db = await openDb(); storeOK = !!db;
@@ -585,7 +623,7 @@ for (const b of document.querySelectorAll('nav [data-v]')) b.onclick = () => { i
   const first = !scripts.length && !(db && await tx('kv', 'readonly', o => o.get('seeded')));
   if (first) { [...STARTERS].reverse().forEach(s => make(s.name, s.code)); S.layers = scripts.slice(0, 2).map(s => ({id: uid(), sid: s.id, inputs: {}, on: true})); put('kv', 1, 'seeded'); }
   S.layers = S.layers.filter(l => byId(l.sid)).map(l => ({...l, busy: false, err: null})); if (!storeOK) toast('This browser blocks storage, so scripts will not be kept. Back them up before closing.');
-  if (!db) loadSymbols(); S.scale ||= {}; if (!mineRaw) await Promise.race([loadMine(true), pause(6000)]); else setTimeout(loadMine, 1500); await load(); fromLink();
+  if (!db) loadSymbols(); S.scale ||= {}; if (!mineRaw) await Promise.race([loadMine(true), pause(6000)]); else setTimeout(loadMine, 1500); aset = await kvGet('addonset') || null; const ad = gh && await kvGet('addon'); if (ad?.repo === gh?.repo && ad?.code) { addon = ad; addonStart(); } setTimeout(loadAddon, 2500); await load(); fromLink();
 })();
 if ('serviceWorker' in navigator && location.protocol === 'https:' && !window.claude) { const had = navigator.serviceWorker.controller; navigator.serviceWorker.register('sw.js', {updateViaCache: 'none'}).then(r => document.addEventListener('visibilitychange', () => document.hidden || r.update().catch(() => {}))).catch(() => {});
   // A new version starts by itself, but never while something is being typed, drawn or read in a panel.

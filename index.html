@@ -17,7 +17,8 @@ input,select{width:100%;min-height:44px;font-size:16px;border:1px solid var(--li
 input[type=checkbox]{width:24px;min-height:24px;accent-color:var(--act)}input[type=color]{padding:4px}
 main{flex:1;min-height:0;position:relative}main>section{position:absolute;inset:0;display:flex;flex-direction:column}
 .row{display:flex;gap:8px;align-items:center}.row button{flex:none}.up{color:var(--rise)}.dn{color:var(--fall)}small,.s{color:var(--soft);font-size:13px}
-nav{display:grid;grid-template-columns:repeat(4,1fr);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}nav button{background:none;border-radius:0;min-height:54px;display:grid;place-content:center;justify-items:center;font-size:13px;color:var(--soft);gap:2px}nav button[aria-selected=true]{color:var(--act);font-weight:600}nav svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+#stools{padding:8px 12px 4px}#sstat{flex:1}.bar{height:3px;background:var(--card)}.bar i{display:block;height:3px;background:var(--act);width:0}#sfil{padding:4px 12px}#sgrid{flex:1;overflow:auto;padding:0 12px 20px}#sgrid table{border-collapse:separate;border-spacing:3px;width:100%;table-layout:fixed;font-size:12px}#sgrid th{text-align:left;font-weight:600;padding:4px 2px;overflow:hidden;text-overflow:ellipsis;position:sticky;top:0;background:var(--bg)}#sgrid tbody th{position:static}#sgrid th:first-child{width:17%}#sgrid td{padding:0}#sgrid td button{width:100%;min-height:42px;padding:3px 5px;border-radius:5px;font-size:11px;white-space:nowrap;line-height:1.3;text-align:left;font-weight:600;overflow:hidden}#sgrid td small{display:block;font-size:10px;font-weight:400;color:inherit}#sgrid td button.off{background:none;color:var(--soft);font-weight:400}.t-rise{background:#0b7a65!important;color:#fff!important}.t-fall{background:#c02a41!important;color:#fff!important}.t-warm{background:#a85a00!important;color:#fff!important}.t-cool{background:#2f5fc4!important;color:#fff!important}
+nav{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}nav button{background:none;border-radius:0;min-height:54px;display:grid;place-content:center;justify-items:center;font-size:13px;color:var(--soft);gap:2px}nav button[aria-selected=true]{color:var(--act);font-weight:600}nav svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 #top{padding:6px 12px 2px;justify-content:space-between}#sym{background:none;padding:0;font-size:20px;font-weight:700}#sym{text-align:left;line-height:1.15}#sym small{display:block;font-weight:400}#px{text-align:right;font-variant-numeric:tabular-nums;font-weight:600;line-height:1.2}#px small{display:block;font-weight:400}
 #tfs{display:flex;gap:2px;overflow-x:auto;padding:0 8px;scrollbar-width:none;flex:none}#tfs button{flex:none;background:none;min-width:44px;padding:0 9px;color:var(--soft)}#tfs button[aria-pressed=true]{color:var(--act);font-weight:700;box-shadow:inset 0 -2px var(--act);border-radius:0}
 #note{margin:0;padding:7px 12px;font-size:13px;background:var(--card)}
@@ -57,6 +58,12 @@ textarea.ta{width:100%;min-height:90px;font-size:16px;border:1px solid var(--lin
  <div id="wrap"><div id="chart"></div><div id="ohlc" hidden></div><button id="latest" aria-label="Go to the latest bar" hidden><svg viewBox="0 0 24 24"><path d="M5 5l7 7-7 7M12 5l7 7-7 7"/></svg></button><button id="full" hidden>Full history</button><div id="scale" role="group" aria-label="Price scale"><button id="sauto">Auto</button><button id="slock">Lock</button><button id="slog">Log</button><button id="fulls" aria-label="Full screen" aria-pressed="false"><svg viewBox="0 0 24 24"><path/></svg></button></div></div>
  <div class="row" id="dbar" hidden></div>
 </section>
+<section id="v-scan" hidden>
+ <div class="row" id="stools"><small id="sstat" role="status"></small><button id="sset">Settings</button><button id="srun" class="go">Refresh</button></div>
+ <div class="bar" id="sbar" hidden><i></i></div>
+ <div id="sfil"></div>
+ <div id="sgrid"></div>
+</section>
 <section id="v-lib" hidden>
  <div class="pad row"><input id="find" type="search" placeholder="Search scripts" aria-label="Search scripts"><button id="newb" class="go">New</button></div>
  <small id="count" style="padding:0 12px 4px"></small>
@@ -73,6 +80,7 @@ textarea.ta{width:100%;min-height:90px;font-size:16px;border:1px solid var(--lin
 </main>
 <nav role="tablist">
 <button role="tab" data-v="chart"><svg viewBox="0 0 24 24"><path d="M7 4v16M4.500 8h5v8h-5zM17 3v16M14.500 6h5v7h-5z"/></svg>Chart</button>
+<button role="tab" data-v="scan" id="scanb" hidden><svg viewBox="0 0 24 24"><path d="M11 4a7 7 0 1 0 0 14a7 7 0 0 0 0-14zM16 16l5 5"/></svg><span>Scan</span></button>
 <button role="tab" data-v="lib"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg>Scripts</button>
 <button role="tab" data-v="edit"><svg viewBox="0 0 24 24"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5"/></svg>Editor</button>
 <button id="testb"><svg viewBox="0 0 24 24"><path d="M4 20V11M10 20V4M16 20v-7M21 20H2"/></svg>Results</button>

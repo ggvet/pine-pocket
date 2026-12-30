@@ -12,3 +12,4 @@ After changing any file, raise the number at the top of `sw.js`, or phones keep 
 - Lightweight Charts 5.4.0 (`vendor/charts.js`), Apache-2.0, by TradingView. Keep its logo on the chart.
 - Prices: Binance public data (crypto), Hyperliquid and OKX perpetuals (stocks, indices, commodities, forex), Kraken (forex, crypto, tokenized shares), Twelve Data with your own key (real US shares and forex). See `data.js`.
 - Macro data: `market-data/market.json` in the connected private repository, written by that repository's daily job. This app only reads it, with the read-only key. Nothing from it is stored here.
+- Add-on: if the connected private repository has `pocket/addon.json`, its script runs in a separate worker and fills an extra tab. The app shows the table it sends and knows nothing about what it calculates.
