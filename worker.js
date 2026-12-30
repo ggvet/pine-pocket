@@ -34,10 +34,10 @@ async function deep(id, tf, key) {
   if (hit && now - hit.at < ms(tf) * 2) try { const n = await Src.bars(id, tf, {limit: 4, key}); if (n.length && n[0].openTime <= hit.rows[hit.rows.length - 1].openTime) { hit.rows = hit.rows.filter(b => b.openTime < n[0].openTime).concat(n); hit.at = now; return hit.rows; } } catch {}
   const rows = await Src.bars(id, tf, {limit: 5000, key}); deepCache.set(k, {at: now, rows}); if (deepCache.size > 12) deepCache.delete(deepCache.keys().next().value); return rows;
 }
-// Another symbol asked for by request.security(): crypto pairs come from Binance, the rest from the chart's own source.
-const other = (sym, job) => /(USDT|USDC|FDUSD|BTC|ETH|BNB)$/.test(sym) && sym.length > 4 ? sym : /^[A-Z]{3,5}(USD|EUR|GBP|JPY|CHF|CAD|AUD)$/.test(sym) ? 'kr:' + sym.replace(/^BTC/, 'XBT') : job.src === 'td' ? 'td:' + sym : job.src === 'okx' ? 'okx:' + sym + '-USDT-SWAP' : 'xyz:' + sym;
+// Another symbol asked for by request.security(): the person's own market data first, then crypto pairs come from Binance, the rest from the chart's own source.
+const other = (sym, job) => Src.mineName(sym) ? 'my:' + Src.mineName(sym) : /(USDT|USDC|FDUSD|BTC|ETH|BNB)$/.test(sym) && sym.length > 4 ? sym : /^[A-Z]{3,5}(USD|EUR|GBP|JPY|CHF|CAD|AUD)$/.test(sym) ? 'kr:' + sym.replace(/^BTC/, 'XBT') : job.src === 'td' ? 'td:' + sym : job.src === 'okx' ? 'okx:' + sym + '-USDT-SWAP' : 'xyz:' + sym;
 function provider(job) {
-  const info = t => ({ticker: t, tickerid: t, root: t, main_tickerid: t, prefix: ({binance: 'BINANCE', hl: 'HYPERLIQUID', td: 'TWELVEDATA', okx: 'OKX', kr: 'KRAKEN', krx: 'KRAKEN'})[job.src] || 'FILE', description: t, type: job.kind || 'stock',
+  const info = t => ({ticker: t, tickerid: t, root: t, main_tickerid: t, prefix: ({my: 'MYDATA', binance: 'BINANCE', hl: 'HYPERLIQUID', td: 'TWELVEDATA', okx: 'OKX', kr: 'KRAKEN', krx: 'KRAKEN'})[job.src] || 'FILE', description: t, type: job.kind || 'stock',
     timezone: 'Etc/UTC', session: '24x7', currency: job.quote || 'USD', basecurrency: '', mintick: job.tick, minmove: 1, pricescale: Math.round(1 / job.tick), pointvalue: 1, mincontract: 1e-6, volumetype: 'base'});
   return {
     configure() {},
@@ -112,6 +112,7 @@ async function run(job) {
   return {type, title: cfg.shorttitle || cfg.title || '', overlay: !!cfg.overlay, plots, draw, strat, warnings: [...new Set(job.warn), ...(c.warnings || []).map(w => w.message || String(w))].slice(0, 5), ms: Math.round(performance.now() - t0)};
 }
 onmessage = async ({data: m}) => {
+  if (m.op === 'mine') { Src.setMine(m.data); cache.clear(); deepCache.clear(); return; }
   try {
     const r = m.op === 'meta' ? meta(m.code) : await run(m);
     postMessage(JSON.parse(JSON.stringify({id: m.id, ok: r})));

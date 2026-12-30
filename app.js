@@ -19,11 +19,11 @@ const saveS = () => put('kv', S, 'state');
 const byId = id => scripts.find(s => s.id === id);
 
 /* ---------- engine ---------- */
-let wk = null, wurl = null, jobs = new Map(), jn = 0, chain = Promise.resolve();
+let mineRaw = null, wk = null, wurl = null, jobs = new Map(), jn = 0, chain = Promise.resolve();
 async function worker() {
   if (wk) return wk;
   if (!wurl) { const t = await Promise.all(['vendor/pinets.js', 'data.js', 'worker.js'].map(async u => { const r = await fetch(u); if (!r.ok) throw new Error('The Pine engine did not load. Check your connection and reopen the app.'); return r.text(); })); wurl = URL.createObjectURL(new Blob(['var window=self;\n', t[0], '\n', t[1], '\n', t[2]], {type: 'text/javascript'})); }
-  wk = new Worker(wurl);
+  wk = new Worker(wurl); if (mineRaw) wk.postMessage({op: 'mine', data: mineRaw});
   wk.onmessage = ({data}) => { const j = jobs.get(data.id); if (!j) return; jobs.delete(data.id); clearTimeout(j.t); data.err ? j.no(new Error(data.err)) : j.ok(data.ok); };
   wk.onerror = e => { const x = [...jobs.values()]; jobs.clear(); wk = null; x.forEach(j => { clearTimeout(j.t); j.no(new Error(e.message || 'The Pine engine stopped.')); }); };
   return wk;
@@ -203,7 +203,7 @@ let tickT = null;
 const tickRun = () => { if (tickT || !S.layers.length) return; const heavy = S.layers.reduce((a, l) => a + (l.ms || 0), 0); tickT = setTimeout(async () => { if (!document.hidden && !$('v-chart').hidden) await runAll(); tickT = null; }, Math.max(3000, heavy * 6)); };
 
 /* ---------- market data ---------- */
-const catOf = id => { const c = (symbols.find(x => x.id === id) || {}).c || (id.startsWith('td:') ? id.includes('/') ? 'Forex' : 'Stocks' : id.startsWith('kr:') ? 'Crypto' : id.includes(':') ? 'Stocks' : 'Crypto'); return ({Crypto: 'crypto', Forex: 'forex', Indices: 'index', Commodities: 'commodity'})[c] || 'stock'; };
+const catOf = id => { const c = (symbols.find(x => x.id === id) || {}).c || (id.startsWith('my:') ? 'Macro' : id.startsWith('td:') ? id.includes('/') ? 'Forex' : 'Stocks' : id.startsWith('kr:') ? 'Crypto' : id.includes(':') ? 'Stocks' : 'Crypto'); return ({Crypto: 'crypto', Forex: 'forex', Indices: 'index', Commodities: 'commodity', Macro: 'index'})[c] || 'stock'; };
 let lastGood = null, pollT = null, retry = 5000;
 /* older bars load as the chart is scrolled back, up to MAX_BARS so that scripts stay quick on a phone */
 const MAX_BARS = 20000, PAGE = {binance: 2000, okx: 1500, hl: 2000, td: 5000};
@@ -254,11 +254,12 @@ const group = (B, tf) => { const o = []; for (const b of B) { const t = start(b.
 const note = m => { $('note').textContent = m || ''; $('note').hidden = !m; };
 const fromSet = d => { baseTf = d.tf; if (tfMs(S.tf) < tfMs(d.tf)) S.tf = d.tf; const raw = d.bars.map(k => ({openTime: k[0], open: k[1], high: k[2], low: k[3], close: k[4], volume: k[5] || 0, closeTime: k[0] + tfMs(d.tf)})); const mn = Math.min(...raw.slice(-200).map(b => b.close)); info = {tick: d.tick || (mn > 10 ? .01 : mn > .1 ? .0001 : 1e-6), quote: ''}; return S.tf === d.tf ? raw : group(raw, S.tf); };
 async function load(keepView) {
+  if (Src.kind(S.symbol) === 'my' && tfMs(S.tf) < 864e5) S.tf = 'D'; // daily data
   keep(); loadedKey = null; const no = ++loadNo; oldBusy = false; stopOld(); clearInterval(pollT); if (ws) { ws.onclose = null; ws.close(); ws = null; } hover = null; if (keepView !== true) { D.cancel(); D.tool = null; D.host.state(); retry = 5000; }
   const own = sets.find(d => d.id === S.symbol); let B, liveNow = !own, sample = false; const {symbol, tf} = S, view = keepView === true && bars.length ? chart.timeScale().getVisibleLogicalRange() : null, had = bars.length;
   $('symn').textContent = Src.label(symbol); $('syms').textContent = Src.from(symbol, own); note('');
   if (own) B = fromSet(own);
-  else try { B = await Src.bars(symbol, tf, {limit: Src.kind(symbol) === 'td' ? 5000 : 2000, key: tdKey}); if (no !== loadNo) return; if (!B.length) throw Object.assign(new Error('No price history for ' + Src.label(symbol) + '.'), {status: 400}); info = await tickFor(symbol, B); }
+  else try { B = await Src.bars(symbol, tf, {limit: /^(td|my)$/.test(Src.kind(symbol)) ? 5000 : 2000, key: tdKey}); if (no !== loadNo) return; if (!B.length) throw Object.assign(new Error('No price history for ' + Src.label(symbol) + '.'), {status: 400}); info = await tickFor(symbol, B); }
   catch (e) {
     if (no !== loadNo) return;
     if (e.status && lastGood && lastGood !== symbol + '|' + tf) { toast(e.message); [S.symbol, S.tf] = lastGood.split('|'); return load(); }
@@ -278,7 +279,7 @@ function onBar(b) {
   bars = b.openTime === last.openTime ? [...bars.slice(0, -1), b] : [...bars, b]; candles.update({time: b.openTime / 1000, open: b.open, high: b.high, low: b.low, close: b.close}); D.data(bars, tfMs(S.tf)); if (hover === null) values(); else ohlc(); tickRun();
 }
 function stream(no) {
-  clearInterval(pollT); const k = Src.kind(S.symbol), gap = t => t > bars[bars.length - 1].openTime + tfMs(S.tf) * 1.9 && S.tf !== 'M' && k === 'binance'; let heard = 0, misses = 0;
+  clearInterval(pollT); if (Src.kind(S.symbol) === 'my') return; const k = Src.kind(S.symbol), gap = t => t > bars[bars.length - 1].openTime + tfMs(S.tf) * 1.9 && S.tf !== 'M' && k === 'binance'; let heard = 0, misses = 0;
   const poll = async () => { if (document.hidden || $('v-chart').hidden || misses > 4) return; try { const n = await Src.bars(S.symbol, S.tf, {limit: 3, key: tdKey}); if (no === loadNo) n.forEach(onBar); misses = 0; } catch (e) { if (no === loadNo && ++misses > 4) note('Live updates stopped: ' + e.message); } };
   // Sources without a live feed here are asked for the last bars every few seconds; Twelve Data once a minute because of its daily limit.
   const every = {td: 60000, okx: 5000, kr: 10000, krx: 10000}[k]; if (every) { pollT = setInterval(poll, every); return; }
@@ -301,7 +302,7 @@ let symCat = 'Favourites', symT, symMax = 80;
 $('full').onclick = () => { const x = symbols.find(k => k.id === S.symbol), t = Src.label(S.symbol).replace(/x$/, ''); symCat = 'Real shares'; symSheet(Src.kind(S.symbol) === 'kr' ? t.slice(0, 3) + '/' + t.slice(3) : (x?.n || t).split(',')[0]); };
 $('sym').onclick = () => { if (symCat === 'Real shares') symCat = 'Favourites'; symSheet(); };
 function symSheet(q0 = '') {
-  const i = el('input', {id: 'q', type: 'search', placeholder: 'Search: gold, tesla, S&P, SOL…', autocomplete: 'off', value: q0}), chips = el('div', {className: 'chips'}), box = el('div'), CATS = ['Favourites', 'All', 'Crypto', 'Stocks', 'Indices', 'Commodities', 'Forex', 'Real shares', 'Your files'];
+  const i = el('input', {id: 'q', type: 'search', placeholder: 'Search: gold, tesla, S&P, SOL…', autocomplete: 'off', value: q0}), chips = el('div', {className: 'chips'}), box = el('div'), CATS = ['Favourites', 'All', 'Crypto', 'Stocks', 'Indices', 'Commodities', 'Forex', 'Macro', 'Real shares', 'Your files'];
   const go = id => { if (id.startsWith('td:') && !tdKey) { symCat = 'Real shares'; fill(); return; } S.symbol = id; shut(); load(); };
   const row = x => { const on = S.fav.includes(x.id), a = el('button', {}, el('b', {textContent: Src.label(x.id)}), el('small', {textContent: [x.n !== Src.label(x.id) && x.n, x.from || Src.from(x.id)].filter(Boolean).join(', ')})), f = el('button', {className: 'x' + (on ? ' on' : ''), textContent: on ? '★' : '☆', ariaLabel: (on ? 'Remove from' : 'Add to') + ' favourites'}); a.onclick = () => go(x.id); f.onclick = () => { S.fav = on ? S.fav.filter(k => k !== x.id) : [...S.fav, x.id]; saveS(); fill(); }; return el('div', {className: 'li'}, a, f); };
   const known = id => symbols.find(s => s.id === id) || {id, n: sets.some(d => d.id === id) ? 'Your file' : Src.label(id)};
@@ -314,15 +315,17 @@ function symSheet(q0 = '') {
   const fill = () => {
     chips.replaceChildren(...CATS.map(c => { const b = btn(c, () => { symCat = c; symMax = 80; fill(); }); b.setAttribute('aria-pressed', c === symCat); return b; })); const q = i.value.trim().toLowerCase();
     if (symCat === 'Real shares') { clearTimeout(symT); symT = setTimeout(real, q ? 350 : 0); return; }
+    if (symCat === 'Macro' && !Src.mineList().length) return box.replaceChildren(say('Volatility, yields, credit spreads and economic data come from your private repository. Connect it to see them here.'), btn('Connect a private repository', ghSheet, 'go'));
     if (symCat === 'Your files') return box.replaceChildren(say('Import a CSV with time, open, high, low and close columns.'), btn('Import price CSV', () => pick('.csv,text/csv', csv), 'go'), ...sets.map(d => { const a = el('button', {}, el('b', {textContent: d.id}), el('small', {textContent: d.bars.length + ' bars'})), x = btn('Delete', () => { sets = sets.filter(z => z !== d); tx('data', 'readwrite', o => o.delete(d.id)); if (S.symbol === d.id) { S.symbol = 'BTCUSDT'; load(); } fill(); }, 'bad'); a.onclick = () => go(d.id); return el('div', {className: 'li'}, a, x); }));
     let L = symCat === 'Favourites' && !q ? S.fav.map(known) : symbols.filter(x => (symCat === 'All' || symCat === 'Favourites' || x.c === symCat) && (x.id + ' ' + x.n).toLowerCase().replace(/ \/ /g, '').includes(q.replace(/[\s/]+/g, m => m.includes('/') ? '' : ' ')));
     if (q) { const rank = x => { const k = Src.label(x.id).toLowerCase(); return k === q || k === q + 'usdt' ? 0 : k.startsWith(q) ? (k.endsWith('usdt') || x.id.includes(':') ? 1 : 2) : x.n.toLowerCase().startsWith(q) ? 1 : 3; }; L = [...L].sort((a, b) => rank(a) - rank(b)); } else if (symCat === 'Crypto' || symCat === 'All') L = [...L].sort((a, b) => /USDT$/.test(b.id) - /USDT$/.test(a.id));
     const more = el('div'); clearTimeout(symT); if (q.length > 1 && symCat !== 'Crypto') symT = setTimeout(async () => { try { const r = (await Src.search(q)).sort((a, b) => b.us - a.us).slice(0, 12); if (r.length && more.isConnected) more.replaceChildren(el('b', {textContent: 'Exchange listings, Twelve Data' + (tdKey ? '' : ' (needs a key)'), style: 'display:block;margin-top:14px'}), ...r.map(x => row({...x, from: x.c + (x.us ? '' : ', paid plan')}))); } catch {} }, 400);
-    const n = L.length; box.replaceChildren(...L.slice(0, symMax).map(row), ...(n > symMax ? [btn(`Show more (${n - symMax} left)`, () => { symMax += 200; fill(); })] : []), more, ...(n ? [] : [say(symbols.length ? 'Nothing found here. For US shares and ETFs, try Real shares.' : 'The symbol list could not be loaded. Check your connection.')]), ...(['Stocks', 'Indices', 'Commodities', 'Forex'].includes(symCat) ? [say(symCat === 'Forex' ? 'Kraken pairs trade every day, weekends included.' : 'Perpetual contracts and tokenized shares follow the real price closely but are not the exchange listing. They also trade when the exchange is closed.')] : []));
+    const n = L.length; box.replaceChildren(...L.slice(0, symMax).map(row), ...(n > symMax ? [btn(`Show more (${n - symMax} left)`, () => { symMax += 200; fill(); })] : []), more, ...(n ? [] : [say(symbols.length ? 'Nothing found here. For US shares and ETFs, try Real shares.' : 'The symbol list could not be loaded. Check your connection.')]), ...(symCat === 'Macro' ? [say('Collected ' + new Date(mineRaw.updated).toLocaleString(undefined, {dateStyle: 'medium', timeStyle: 'short'}) + '. Each value is placed on the day it was published, so tests cannot see it early.' + (mineRaw.failed?.length ? ' Not refreshed last time: ' + mineRaw.failed.map(x => x.split(':')[0]).join(', ') + '.' : ''))] : []), ...(['Stocks', 'Indices', 'Commodities', 'Forex'].includes(symCat) ? [say(symCat === 'Forex' ? 'Kraken pairs trade every day, weekends included.' : 'Perpetual contracts and tokenized shares follow the real price closely but are not the exchange listing. They also trade when the exchange is closed.')] : []));
   };
   i.oninput = () => { symMax = 80; fill(); }; fill(); sheet('Symbols', i, chips, box); if (!symbols.length) loadSymbols().then(() => $('sheet').open && $('st').textContent === 'Symbols' && fill());
 }
-async function loadSymbols() { try { const l = await Src.list(); if (l.length) { symbols = l; put('kv', {at: Date.now(), l}, 'symbols2'); } } catch {} }
+const withMine = l => l.filter(x => !x.id.startsWith('my:')).concat(Src.mineList());
+async function loadSymbols() { try { const l = await Src.list(); if (l.length) { symbols = withMine(l); put('kv', {at: Date.now(), l}, 'symbols2'); } } catch {} }
 function csv(files) { for (const f of files) f.text().then(t => {
   const L = t.trim().split(/\r?\n/), sep = [';', '\t', ','].find(c => L[0].includes(c)) || ',', H = L[0].toLowerCase().split(sep).map(s => s.replace(/["<>\s]/g, '')), at = (...n) => H.findIndex(h => n.some(k => h === k || h.startsWith(k)));
   const c = [at('time', 'date', 'open_time', 'timestamp'), H.indexOf('open'), at('high'), at('low'), at('close'), at('vol')], tcol = H[c[0]] === 'date' ? H.indexOf('time') : -1; if (c.slice(0, 5).some(x => x < 0)) return toast('This file needs time, open, high, low and close columns.');
@@ -512,16 +515,25 @@ async function repoFiles() {
   if (own && repo) try { const r = await fetch(`https://api.github.com/repos/${own[1]}/${repo}/contents/scripts`, {cache: 'no-store'}); if (r.status === 404) return []; if (r.ok) return (await r.json()).filter(f => f.type === 'file' && /\.pine$/i.test(f.name)).map(f => ({name: f.name, url: f.download_url})); } catch {}
   const r = await fetch('scripts/index.json', {cache: 'no-store'}); if (!r.ok) return []; return (await r.json()).map(name => ({name, url: 'scripts/' + encodeURIComponent(name)}));
 }
+// Market data collected daily in the connected repository. The last copy is kept on the device and refreshed at most once an hour.
+const useMine = b => { mineRaw = b; Src.setMine(b); symbols = withMine(symbols); wk?.postMessage({op: 'mine', data: b}); };
+let mineAt = 0;
+async function loadMine(force) {
+  if (!gh || !force && Date.now() - mineAt < 36e5) return; const repo = gh.repo; mineAt = Date.now();
+  try { const b = await (await ghGet('/contents/market-data/market.json', true)).json(); if (gh?.repo !== repo || b.v !== 1) return; const news = b.updated !== mineRaw?.updated; if (news) { useMine(b); put('kv', {repo, at: mineAt, b}, 'mine'); if (S.layers.length && bars.length) runAll(); } }
+  catch (e) { if (e.status !== 404) mineAt = Date.now() - 33e5; }
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) loadMine(); });
 function ghSheet() {
   const own = (location.hostname.match(/^([\w-]+)\.github\.io$/) || [])[1] || '', r = el('input', {id: 'ghrepo', value: gh?.repo || (own ? own + '/pine-scripts' : ''), placeholder: 'owner/repository', autocapitalize: 'off', autocomplete: 'off', spellcheck: false}), k = el('input', {id: 'ghkey', type: 'password', placeholder: gh ? 'Saved. Paste a new one to replace it' : 'github_pat_…', autocomplete: 'off'}), msg = el('p', {className: 's'});
   const go = btn('Connect', async () => {
     const repo = r.value.trim().replace(/^https?:\/\/github\.com\//, '').replace(/(\.git)?\/?$/, ''), key = k.value.trim() || gh?.key || ''; if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) return void (msg.textContent = 'Write the repository as owner/name.'); if (!key) return void (msg.textContent = 'Paste the key first.');
     const was = gh; gh = {repo, key}; go.disabled = true; msg.className = 's'; msg.textContent = 'Checking…';
-    try { const info = await (await ghGet('')).json(); await repoFiles(); gh = {repo: info.full_name, key}; put('kv', gh, 'github'); toast(info.private ? 'Private repository connected' : 'Connected, but this repository is public'); $('repob').onclick(); } catch (e) { gh = was; go.disabled = false; msg.className = 'dn'; msg.textContent = e.message; }
+    try { const info = await (await ghGet('')).json(); await repoFiles(); gh = {repo: info.full_name, key}; put('kv', gh, 'github'); if (was?.repo !== gh.repo) { useMine(null); tx('kv', 'readwrite', o => o.delete('mine')); } loadMine(true); toast(info.private ? 'Private repository connected' : 'Connected, but this repository is public'); $('repob').onclick(); } catch (e) { gh = was; go.disabled = false; msg.className = 'dn'; msg.textContent = e.message; }
   }, 'go');
   sheet('Private repository', el('p', {className: 's', textContent: 'Reads your scripts from a private GitHub repository with a read-only key. The key stays in this browser and is not included in backups.'}), lab('Repository', r), lab('Key', k),
     el('a', {href: `https://github.com/settings/personal-access-tokens/new?name=Pine+Pocket&description=Read+my+Pine+scripts&expires_in=365&contents=read${own ? '&target_name=' + own : ''}`, target: '_blank', rel: 'noopener', textContent: 'Create the key on GitHub', style: 'color:var(--act);padding:8px 0'}), msg, go,
-    ...(gh ? [btn('Disconnect and delete the key', () => { gh = null; tx('kv', 'readwrite', o => o.delete('github')); toast('Key deleted from this browser'); $('repob').onclick(); }, 'bad')] : []));
+    ...(gh ? [btn('Disconnect and delete the key', () => { gh = null; useMine(null); tx('kv', 'readwrite', o => { o.delete('mine'); return o.delete('github'); }); toast('Key deleted from this browser'); $('repob').onclick(); }, 'bad')] : []));
 }
 async function repoGet(f) { // adds the script, or updates the copy that came from the same file; the previous code stays in History
   const r = f.path ? await ghGet('/contents/' + f.path.split('/').map(encodeURIComponent).join('/'), true) : await fetch(f.url, {cache: 'no-store'}); if (!r.ok) throw new Error('The script could not be downloaded.'); const code = await r.text(), old = scripts.find(s => s.repo === f.name) || scripts.find(s => s.code.trim() === code.trim());
@@ -569,11 +581,11 @@ function go(v) { if (v !== 'chart' && isFull()) setFull(false); if (v !== 'edit'
 for (const b of document.querySelectorAll('nav [data-v]')) b.onclick = () => { if (cur && !byId(cur.id)) cur = null; go(b.dataset.v); };
 (async () => {
   tfbar(); go('chart'); db = await openDb(); storeOK = !!db;
-  if (db) { scripts = await tx('scripts', 'readonly', o => o.getAll()) || []; sets = await tx('data', 'readonly', o => o.getAll()) || []; const s = await kvGet('state'); if (s) S = {...S, ...s}; layouts = await kvGet('layouts') || []; tdKey = await kvGet('tdkey') || ''; gh = await kvGet('github') || null; const y = await kvGet('symbols2'); symbols = y?.l || []; if (!y || Date.now() - y.at > 432e5) setTimeout(loadSymbols, symbols.length ? 4000 : 0); navigator.storage?.persist?.().catch(() => {}); }
+  if (db) { scripts = await tx('scripts', 'readonly', o => o.getAll()) || []; sets = await tx('data', 'readonly', o => o.getAll()) || []; const s = await kvGet('state'); if (s) S = {...S, ...s}; layouts = await kvGet('layouts') || []; tdKey = await kvGet('tdkey') || ''; gh = await kvGet('github') || null; const y = await kvGet('symbols2'); symbols = y?.l || []; const mk = gh && await kvGet('mine'); if (mk?.repo === gh?.repo && mk?.b) { useMine(mk.b); mineAt = mk.at; } else symbols = withMine(symbols); if (!y || Date.now() - y.at > 432e5) setTimeout(loadSymbols, symbols.length ? 4000 : 0); navigator.storage?.persist?.().catch(() => {}); }
   const first = !scripts.length && !(db && await tx('kv', 'readonly', o => o.get('seeded')));
   if (first) { [...STARTERS].reverse().forEach(s => make(s.name, s.code)); S.layers = scripts.slice(0, 2).map(s => ({id: uid(), sid: s.id, inputs: {}, on: true})); put('kv', 1, 'seeded'); }
   S.layers = S.layers.filter(l => byId(l.sid)).map(l => ({...l, busy: false, err: null})); if (!storeOK) toast('This browser blocks storage, so scripts will not be kept. Back them up before closing.');
-  if (!db) loadSymbols(); S.scale ||= {}; await load(); fromLink();
+  if (!db) loadSymbols(); S.scale ||= {}; if (!mineRaw) await Promise.race([loadMine(true), pause(6000)]); else setTimeout(loadMine, 1500); await load(); fromLink();
 })();
 if ('serviceWorker' in navigator && location.protocol === 'https:' && !window.claude) { const had = navigator.serviceWorker.controller; navigator.serviceWorker.register('sw.js', {updateViaCache: 'none'}).then(r => document.addEventListener('visibilitychange', () => document.hidden || r.update().catch(() => {}))).catch(() => {});
   // A new version starts by itself, but never while something is being typed, drawn or read in a panel.
