@@ -81,6 +81,8 @@ class DrawLayer {
       for (const s of R.shapes) for (let i = a; i <= b; i++) this.shape(g, s, i, H, sp);
       for (const x of R.labels) this.label(g, x);
       for (const m of R.marks) if (m.i >= a && m.i <= b) this.mark(g, m, sp);
+      // Names of zones, left out where they would overlap
+      if (R.zoneText && sp > 2.5) { let end = -1e9, was = 0; g.font = '11px system-ui,sans-serif'; for (const z of R.zoneText) { if (z.i < a - 60 || z.i > b) continue; const x = this.x(z.i), y = this.y(z.y), w = g.measureText(z.t).width; if (x === null || y === null || x < end && Math.abs(y - was) < 14) continue; g.fillStyle = z.c; g.textAlign = 'left'; g.textBaseline = 'middle'; g.fillText(z.t, x, y + (z.up ? -8 : 9)); end = x + w + 4; was = y; } }
     }
     g.restore();
   }

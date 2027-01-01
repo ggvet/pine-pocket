@@ -141,6 +141,7 @@ function layout() {
   for (const v of Object.values(V)) for (const e of v.tables) { let k = 0; try { k = v.R.overlay ? 0 : v.own.getPane().paneIndex(); } catch {} const h = ps[k]?.getHeight() || 0, [a, b] = e._pos; const under = a === 'top' ? Math.max(0, ...legs.filter(([, own]) => { try { return (own ? own.getPane().paneIndex() : 0) === k; } catch { return false; } }).map(([q]) => q.offsetHeight)) : 0; e.style.top = (tops[k] || 0) + (a === 'top' ? 8 + under : a === 'bottom' ? h - e.offsetHeight - (k === 0 && b !== 'left' ? 46 : 6) : (h - e.offsetHeight) / 2) + 'px'; if (b === 'left') e.style.left = '6px'; else if (b === 'center') { e.style.left = '50%'; e.style.transform = 'translateX(-50%)'; } else e.style.right = rw + 6 + 'px'; }
 }
 function legend() {
+  $('testb').hidden = !S.layers.some(l => V[l.id]?.R?.strat);
   legs.forEach(l => l[0].remove()); legs = []; for (const v of Object.values(V)) v.leg = null;
   const main = el('div', {className: 'leg'}); $('wrap').append(main); legs.push([main, null]);
   const folded = S.names === false;
@@ -221,7 +222,7 @@ async function older(want = 1, quiet = false) { // want: number of pages, or wit
     if (no !== loadNo || !buf.length) return 0;
     const n = buf.length, view = chart.timeScale().getVisibleLogicalRange(); bars = buf.concat(bars); hover = null;
     for (const v of Object.values(V)) { const f = v.bar; if (f) v.bar = i => i < n ? null : f(i - n); for (const d of v.draws) d.off = (d.off || 0) + n; }
-    drawCandles(); D.data(bars, tfMs(S.tf)); if (view) chart.timeScale().setVisibleLogicalRange({from: view.from + n, to: view.to + n});
+    OV.off = (OV.off || 0) + n; drawCandles(); D.data(bars, tfMs(S.tf)); ovAsk(); if (view) chart.timeScale().setVisibleLogicalRange({from: view.from + n, to: view.to + n});
     await runAll(); return n;
   } finally { oldBusy = false; if (no === loadNo) edge(); }
 }
@@ -272,11 +273,11 @@ async function load(keepView) {
   drawCandles();
   if (same) D.data(bars, tfMs(S.tf)); else { const mine = await kvGet('draw:' + S.symbol); if (no !== loadNo) return; D.symbol = S.symbol; D.load(mine || [], bars, tfMs(S.tf)); if (S.layout && lay()?.symbol !== S.symbol) S.layout = null; }
   chart.timeScale().setVisibleLogicalRange(view ? {from: view.from + bars.length - had, to: view.to + bars.length - had} : {from: bars.length - 70, to: bars.length + 5}); if (!view) { S.scale.auto = true; applyScale(); } tfbar(); legend(); if (!sample) saveS();
-  if (live) stream(no); await runAll(); fillHistory(no);
+  ovSet(null); ovAsk(true); if (live) stream(no); await runAll(); fillHistory(no);
 }
 function onBar(b) {
   const last = bars[bars.length - 1]; if (b.openTime < last.openTime) return;
-  bars = b.openTime === last.openTime ? [...bars.slice(0, -1), b] : [...bars, b]; candles.update({time: b.openTime / 1000, open: b.open, high: b.high, low: b.low, close: b.close}); D.data(bars, tfMs(S.tf)); if (hover === null) values(); else ohlc(); tickRun();
+  bars = b.openTime === last.openTime ? [...bars.slice(0, -1), b] : [...bars, b]; candles.update({time: b.openTime / 1000, open: b.open, high: b.high, low: b.low, close: b.close}); D.data(bars, tfMs(S.tf)); OV.bars = bars; if (b.openTime !== last.openTime) ovAsk(); if (hover === null) values(); else ohlc(); tickRun();
 }
 function stream(no) {
   clearInterval(pollT); if (Src.kind(S.symbol) === 'my') return; const k = Src.kind(S.symbol), gap = t => t > bars[bars.length - 1].openTime + tfMs(S.tf) * 1.9 && S.tf !== 'M' && k === 'binance'; let heard = 0, misses = 0;
@@ -294,7 +295,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && li
 function tfbar() { $('tfs').replaceChildren(...TFS.map(([t, n]) => { const b = el('button', {textContent: n}); b.setAttribute('aria-pressed', t === S.tf); b.disabled = !live && tfMs(t) < tfMs(baseTf); if (b.disabled) b.style.opacity = .35; b.onclick = () => { S.tf = t; load(); }; return b; })); const c = $('tfs').querySelector('[aria-pressed=true]'); if (c) $('tfs').scrollLeft = c.offsetLeft - ($('tfs').clientWidth - c.offsetWidth) / 2; }
 
 /* ---------- sheets ---------- */
-const sheet = (title, ...kids) => { $('st').textContent = title; $('sb').replaceChildren(...kids); $('sb').scrollTop = 0; if (!$('sheet').open) $('sheet').showModal(); };
+const sheet = (title, ...kids) => { delete $('sheet').dataset.kind; $('st').textContent = title; $('sb').replaceChildren(...kids); $('sb').scrollTop = 0; if (!$('sheet').open) $('sheet').showModal(); };
 const shut = () => $('sheet').open && $('sheet').close();
 $('sx').onclick = shut; $('sheet').onclick = e => { if (e.target === $('sheet')) shut(); };
 const btn = (t, f, c = '') => { const b = el('button', {textContent: t, className: c}); b.onclick = f; return b; };
@@ -459,7 +460,7 @@ $('layb').onclick = () => {
   const fill = () => { const q = f.value.toLowerCase(), M = layouts.filter(L => (L.name + ' ' + Src.label(L.symbol)).toLowerCase().includes(q)), A = M.filter(L => L.symbol === S.symbol), B = M.filter(L => L.symbol !== S.symbol); box.replaceChildren(...(A.length ? [el('b', {textContent: Src.label(S.symbol)}), ...A.map(row)] : []), ...(B.length ? [el('b', {textContent: 'Other symbols', style: 'display:block;margin-top:14px'}), ...B.map(row)] : []), ...(M.length ? [] : [el('p', {className: 's', textContent: layouts.length ? 'No layout matches.' : 'No layouts yet. A layout keeps the symbol, timeframe, drawings, and scripts with their settings.'})])); }; f.oninput = fill; fill();
   sheet('Layouts', el('p', {className: 's', textContent: c ? `Open: ${c.name}${dirty ? ', with unsaved changes' : ', saved'}` : `Not saved as a layout: ${Src.label(S.symbol)}, ${D.list.length} drawing${D.list.length === 1 ? '' : 's'}`}), el('div', {className: 'g'}, ...(c ? [btn('Save changes', () => { update(); shut(); }, dirty ? 'go' : '')] : []), btn('Save as new', () => nameSheet('Save layout', freshName(), n => saveNew(n)), c ? '' : 'go')), ...(layouts.length > 6 ? [f] : []), box);
 };
-$('testb').onclick = () => results();
+$('testb').onclick = () => results(); $('eback').onclick = () => go('lib');
 function results(pickId) {
   const all = S.layers.filter(x => V[x.id]?.R.strat), l = all.find(x => x.id === pickId) || all[0];
   if (!l) return sheet('Strategy results', el('p', {textContent: S.layers.some(x => x.busy) ? 'The strategy is still running. Try again in a moment.' : 'No strategy is on the chart. Add one from your scripts to see how it would have performed.'}), btn('Choose a script', () => { shut(); go('lib'); }, 'go'));
@@ -578,19 +579,20 @@ addEventListener('pagehide', flush); document.addEventListener('visibilitychange
 
 /* ---------- add-on: a tab that lives in the connected private repository ---------- */
 // pocket/addon.json there names a script and its files. The script runs in its own worker, after data.js, and sends a table to show: the app itself knows nothing about what it calculates.
-let addon = null, aw = null, aview = null, apage = null, apanel = '', afil = {}, aset = null;
+let addon = null, aw = null, aview = null, apage = null, apanel = '', atab = 'scan', apanels = {}, afil = {}, aset = null;
 const awSend = m => aw?.postMessage(m);
 let starts = 0;
 async function addonStart() {
-  const me = ++starts; aw?.terminate(); aw = null; aview = null; apage = null; $('scanb').hidden = !addon; if (!addon) { if (!$('v-scan').hidden) go('chart'); return; }
-  $('scanb').querySelector('span').textContent = addon.title; const src = await (await fetch('data.js')).text(); if (me !== starts) return; // a newer start is on its way
+  const me = ++starts; aw?.terminate(); aw = null; aview = null; apage = null; asked = null; ovSet(null); const tabs = addon?.tabs || (addon ? [{key: 'scan', title: addon.title}] : []); for (const k of ['scan', 'market']) { const t = tabs.find(x => x.key === k); $(k + 'b').hidden = !t; if (t) $(k + 'b').querySelector('span').textContent = String(t.title).slice(0, 12); } if (!addon) { if (!$('v-scan').hidden) go('chart'); return; }
+  const src = await (await fetch('data.js')).text(); if (me !== starts) return; // a newer start is on its way
   aw = new Worker(URL.createObjectURL(new Blob([src, '\n', addon.code], {type: 'text/javascript'})));
-  aw.onmessage = ({data: m}) => { if (m.op === 'page') { if (m.key === apanel) { apage = m; if (!$('v-scan').hidden) drawScan(); } return; } if (m.op !== 'view') return; const v = m.view; for (const f of v.filters) afil[f.key] ??= f.first; aview = v; if (!$('v-scan').hidden) drawScan(); };
+  aw.onmessage = ({data: m}) => { if (m.op === 'chart') return ovSet(m); if (m.op === 'detail') return drawDetail(m); if (m.op === 'page') { if (m.key === apanel) { apage = m; if (!$('v-scan').hidden) drawScan(); } return; } if (m.op !== 'view') return; const v = m.view; for (const f of v.filters) afil[f.key] ??= f.first; aview = v; if (!$('v-scan').hidden) drawScan(); };
   aw.onerror = e => { aview = {head: [], rows: [], filters: [], fields: [], status: 'The add-on stopped: ' + e.message}; if (!$('v-scan').hidden) drawScan(); };
-  if (!$('v-scan').hidden) addonAsk();
+  awStart(); ovAsk(true); if (!$('v-scan').hidden) addonAsk();
 }
+const awStart = () => { if (asked !== aw) { asked = aw; awSend({op: 'start', assets: addon.assets, set: aset, mine: mineRaw}); } };
 // Starts working the first time the tab is opened, then looks for newly closed candles once a minute while it is on screen.
-let asked = null; function addonAsk() { if (!aw) return; if (asked !== aw) { asked = aw; awSend({op: 'start', assets: addon.assets, set: aset, mine: mineRaw}); } else awSend({op: 'run'}); if (apanel) awSend({op: 'panel', key: apanel}); }
+let asked = null; function addonAsk() { if (!aw) return; awStart(); if (atab === 'scan') awSend({op: 'run'}); if (apanel) awSend({op: 'panel', key: apanel}); }
 setInterval(() => { if (!document.hidden && !$('v-scan').hidden) addonAsk(); }, 6e4);
 // Git names a file by the SHA-1 of its content, so a download that arrived incomplete or changed is noticed.
 const gitSha = async buf => { const head = new TextEncoder().encode('blob ' + buf.byteLength + '\0'), all = new Uint8Array(head.length + buf.byteLength); all.set(head); all.set(new Uint8Array(buf), head.length); return [...new Uint8Array(await crypto.subtle.digest('SHA-1', all))].map(x => x.toString(16).padStart(2, '0')).join(''); };
@@ -599,27 +601,45 @@ async function loadAddon() {
   if (!gh || addonBusy) return; addonBusy = true; const repo = gh.repo;
   try { const t = (await (await ghGet('/git/trees/HEAD?recursive=1')).json()).tree, sha = p => t.find(f => f.path === p)?.sha, raw = async p => (await ghGet('/contents/' + p.split('/').map(encodeURIComponent).join('/'), true));
     if (!sha('pocket/addon.json')) { if (addon) { addon = null; tx('kv', 'readwrite', o => o.delete('addon')); addonStart(); } return; }
-    const man = await (await raw('pocket/addon.json')).json(); if (man.v !== 1) return; const ver = [man.script, ...man.assets].map(sha).join() + man.title; if (addon?.repo === repo && addon.ver === ver) return;
+    const man = await (await raw('pocket/addon.json')).json(); if (man.v !== 1) return; const ver = [man.script, ...man.assets].map(sha).join() + man.title + JSON.stringify(man.tabs || ''); if (addon?.repo === repo && addon.ver === ver) return;
     const file = async p => { const b = await (await raw(p)).arrayBuffer(); if (await gitSha(b) !== sha(p)) throw new Error('damaged download'); return b; };
     const code = new TextDecoder().decode(await file(man.script)), assets = {}; for (const p of man.assets) assets[p] = await file(p); if (gh?.repo !== repo) return;
-    addon = {repo, ver, title: String(man.title).slice(0, 12), code, assets}; put('kv', addon, 'addon'); await addonStart(); } catch {} finally { addonBusy = false; } // on any failure the working copy stays
+    addon = {repo, ver, title: String(man.title).slice(0, 12), tabs: Array.isArray(man.tabs) ? man.tabs : null, code, assets}; put('kv', addon, 'addon'); await addonStart(); } catch {} finally { addonBusy = false; } // on any failure the working copy stays
 }
 const dropAddon = () => { addon = null; tx('kv', 'readwrite', o => o.delete('addon')); addonStart(); };
 // Panels: the add-on names them and sends each one as sections of text, cards and tables. The first panel is the grid of charts.
 const openAt = (id, tf) => { S.symbol = id; if (tf) S.tf = tf; go('chart'); load(); };
-function drawPage(p) {
-  const num = x => typeof x === 'number' && Number.isFinite(x), line = a => { const lo = Math.min(...a), hi = Math.max(...a), h = hi - lo || 1, s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), l = document.createElementNS('http://www.w3.org/2000/svg', 'polyline'); s.setAttribute('viewBox', '0 0 100 30'); s.setAttribute('preserveAspectRatio', 'none'); s.setAttribute('aria-hidden', 'true'); l.setAttribute('points', a.map((y, i) => (i / (a.length - 1) * 100).toFixed(2) + ',' + (28 - (y - lo) / h * 26).toFixed(2)).join(' ')); for (const [k, x] of [['fill', 'none'], ['stroke', 'currentColor'], ['stroke-width', '1.5'], ['vector-effect', 'non-scaling-stroke']]) l.setAttribute(k, x); s.append(l); return s; };
-  const card = c => { const e = el(c.id ? 'button' : 'div', {className: 'cd'}, el('span', {}, el('b', {textContent: c.name}), ...(c.tag ? [el('span', {className: 'tg' + (c.tone ? ' t-' + c.tone : ''), textContent: c.tag})] : [])), el('span', {className: 'v', textContent: c.value ?? ''}), ...(c.line?.length > 2 && c.line.every(num) ? [line(c.line)] : []), ...(num(c.pos) ? [el('span', {className: 'ps'}, el('i', {style: 'left:' + Math.max(1, Math.min(99, c.pos * 100)) + '%'}))] : []), ...(c.text ? [el('span', {className: 'x', textContent: c.text})] : [])); if (c.id) e.onclick = () => openAt(c.id, c.tf || 'D'); return e; };
+const svgEl = (t, o) => { const e = document.createElementNS('http://www.w3.org/2000/svg', t); for (const k in o) e.setAttribute(k, o[k]); return e; }, isNum = x => typeof x === 'number' && Number.isFinite(x);
+const openPanel = k => { apanel = k; apage = null; $('sgrid').scrollTop = 0; drawScan(); awSend({op: 'panel', key: k}); };
+// Past cases on one scale: a thin line for the middle 80%, a thick one for the middle half, a mark at the middle case; or one dot per case when there are few. The dashed line is "no change".
+function spread(d) {
+  const all = d.rows.flatMap(r => [...r.q, ...(r.dots || [])]), lo = Math.min(0, ...all), hi = Math.max(0, ...all), x = v => 3 + (v - lo) / (hi - lo || 1) * 294, f = v => (v > 0 ? '+' : '') + (Math.abs(v) >= 10 ? v.toFixed(0) : v.toFixed(1)) + '%';
+  return el('div', {className: 'ds'}, el('b', {textContent: d.title}), ...d.rows.map(r => { const s = svgEl('svg', {viewBox: '0 0 300 26', preserveAspectRatio: 'none', role: 'img', 'aria-label': `${r.name}: middle half from ${f(r.q[1])} to ${f(r.q[3])}, middle case ${f(r.q[2])}, ${r.right}`}), c = r.usual ? 'var(--soft)' : 'var(--act)', L = (a, b, w, o = {}) => s.append(svgEl('line', {x1: a, x2: b, y1: 13, y2: 13, stroke: c, 'stroke-width': w, ...o}));
+    s.append(svgEl('line', {x1: x(0), x2: x(0), y1: 0, y2: 26, stroke: 'var(--soft)', 'stroke-dasharray': '2 3', 'vector-effect': 'non-scaling-stroke'}));
+    if (r.dots) { const used = []; for (const v of [...r.dots].sort((a, b) => a - b)) { const X = x(v); let k = 0; while (used.some(u => u[1] === k && Math.abs(u[0] - X) < 7)) k++; used.push([X, k]); s.append(svgEl('ellipse', {cx: X, cy: 20 - k * 7, rx: 2.6, ry: 3, fill: c})); } }
+    else { L(x(r.q[0]), x(r.q[4]), 2); L(x(r.q[1]), x(r.q[3]), 9, {opacity: .55}); s.append(svgEl('line', {x1: x(r.q[2]), x2: x(r.q[2]), y1: 5, y2: 21, stroke: 'var(--ink)', 'stroke-width': 2})); }
+    return el('div', {className: 'dr' + (r.usual ? ' u' : '')}, el('span', {textContent: r.name}), el('span', {textContent: r.right}), s); }), el('div', {className: 'ax'}, el('span', {textContent: f(lo)}), el('span', {textContent: 'middle case ' + f(d.rows[0].q[2])}), el('span', {textContent: f(hi)})), d.text ? el('small', {textContent: d.text}) : null);
+}
+function drawPage(p, inSheet) {
+  const line = a => { const lo = Math.min(...a), hi = Math.max(...a), h = hi - lo || 1, s = svgEl('svg', {viewBox: '0 0 100 30', preserveAspectRatio: 'none', 'aria-hidden': 'true'}); s.append(svgEl('polyline', {points: a.map((y, i) => (i / (a.length - 1) * 100).toFixed(2) + ',' + (28 - (y - lo) / h * 26).toFixed(2)).join(' '), fill: 'none', stroke: 'currentColor', 'stroke-width': 1.5, 'vector-effect': 'non-scaling-stroke'})); return s; };
+  const goTo = k => { if (inSheet) { shut(); atab = 'market'; apanel = k; apage = null; go('market'); } else openPanel(k); }, TONES = ['t-cool', '', 't-warm', 't-fall'];
+  const card = c => { const tap = c.go ? () => goTo(c.go) : c.id && !c.more ? () => { if (inSheet) shut(); openAt(c.id, c.tf || 'D'); } : null, e = el(tap ? 'button' : 'div', {className: 'cd' + (c.big ? ' big' : '')}, el('span', {}, el('b', {textContent: c.name}), ...(c.tag ? [el('span', {className: 'tg' + (c.tone ? ' t-' + c.tone : ''), textContent: c.tag})] : [])), el('span', {className: 'v'}, c.strip && !c.big ? el('span', {className: 'tg' + (c.tone ? ' t-' + c.tone : ''), textContent: c.value, style: 'font-size:12.5px;padding:2px 8px'}) : c.value ?? ''),
+      c.strip ? el('span', {className: 'strip', ariaHidden: 'true'}, ...c.strip.map(h => el('i', {className: h === null ? 't-none' : TONES[h] || ''}))) : null, c.line?.length > 2 && c.line.every(isNum) ? line(c.line) : null, isNum(c.pos) ? el('span', {className: 'ps'}, el('i', {style: 'left:' + Math.max(1, Math.min(99, c.pos * 100)) + '%'})) : null, c.text ? el('span', {className: 'x', textContent: c.text}) : null,
+      c.more ? el('details', {}, el('summary', {textContent: 'How to read it'}), c.more, c.id ? Object.assign(el('button', {className: 'lnk', textContent: 'Open its chart'}), {onclick: () => { if (inSheet) shut(); openAt(c.id, 'D'); }}) : null) : null); if (tap) e.onclick = tap; return e; };
   const table = s => el('div', {className: 'wide'}, el('table', {}, el('thead', {}, el('tr', {}, ...s.head.map((h, i) => el('th', {textContent: h, className: s.num?.includes(i) ? 'n' : ''})))), el('tbody', {}, ...s.rows.map(r => el('tr', {}, ...r.cells.map((c, i) => { const t = el('td', {className: s.num?.includes(i) ? 'n' : ''}); if (r.id && i === s.link) { const b = el('button', {textContent: c}); b.onclick = () => openAt(r.id, r.tf || 'D'); t.append(b); } else t.textContent = c; return t; }))))));
-  return el('div', {className: 'pg'}, ...(p.lead ? [el('p', {className: 'lead', textContent: p.lead})] : []), ...(p.sections || []).flatMap(s => [s.title ? el('h3', {textContent: s.title}) : null, ...[].concat(s.text || []).map(t => el('p', {textContent: t})), s.cards ? el('div', {className: 'cds'}, ...s.cards.map(card)) : null, s.rows ? table(s) : null].filter(Boolean)));
+  const bar = b => el('div', {className: 'br'}, el('span', {textContent: b.name}), el('span', {className: 'r', textContent: b.right}), el('div', {className: 'tr'}, el('i', {className: b.tone ? 't-' + b.tone : '', style: `width:${Math.max(0, Math.min(1, b.v)) * 100}%`}), isNum(b.base) ? el('u', {style: `left:${b.base * 100}%`}) : null), b.text ? el('small', {textContent: b.text}) : null);
+  const step = s => el('div', {className: 'sp' + (s.on ? ' on' : s.was ? ' was' : '')}, el('i', {ariaLabel: s.on ? 'present' : s.was ? 'recent' : 'not present'}), el('b', {textContent: s.name}), el('span', {className: 'r', textContent: s.right}), el('small', {textContent: s.text}));
+  const pickTf = r => { const b = el('button', {className: r.tone ? 't-' + r.tone : ''}, el('b', {textContent: r.name}), r.text, r.sub ? el('small', {textContent: r.sub}) : null); b.setAttribute('aria-pressed', r.tf === S.tf); b.onclick = () => { if (r.tf === S.tf) return; S.tf = r.tf; ovOpen = true; load(); }; return b; };
+  return el('div', {className: 'pg'}, ...(p.back ? [Object.assign(el('button', {className: 'back', textContent: '‹ Back'}), {onclick: () => openPanel(p.back)})] : []), ...(p.title ? [el('h2', {textContent: p.title})] : []), ...(p.lead ? [el('p', {className: 'lead', textContent: p.lead})] : []), ...(p.sections || []).flatMap(s => [s.title ? el('h3', {textContent: s.title}) : null, s.lead ? el('p', {className: 'lead', textContent: s.lead}) : null, ...[].concat(s.text || []).map(t => el('p', {textContent: t})), s.pick ? el('div', {className: 'pk'}, ...s.pick.map(pickTf)) : null,
+    ...(s.dist || []).map(spread), ...(s.bars || []).map(bar), ...(s.steps || []).map(step), ...(s.flow || []).map(f => el('div', {className: 'fl'}, el('span', {textContent: f.name}), el('span', {textContent: f.right}))), s.cards ? el('div', {className: 'cds'}, ...s.cards.map(card)) : null, s.legend ? el('div', {className: 'lgd'}, ...s.legend.map(([c, t]) => el('span', {}, el('i', {className: c ? 't-' + c : ''}), t))) : null, s.rows ? table(s) : null, s.note ? el('p', {textContent: s.note}) : null].filter(Boolean)));
 }
 function drawTabs(v) {
-  const T = v.panels || [], box = $('stabs'); box.hidden = T.length < 2; if (!T.some(t => t.key === apanel)) apanel = '';
-  const now = T.map(t => t.key + t.title).join() + apanel; if (box.dataset.now === now) return; box.dataset.now = now;
-  box.replaceChildren(...T.map(t => { const b = el('button', {textContent: t.title}); b.setAttribute('aria-pressed', t.key === apanel); b.onclick = () => { apanel = t.key; apage = null; $('sgrid').scrollTop = 0; drawScan(); if (apanel) awSend({op: 'panel', key: apanel}); }; return b; }));
+  const T = (v.panels || []).filter(t => (t.tab || 'scan') === atab), box = $('stabs'), top = apage?.key === apanel && apage.page.back || apanel; box.hidden = T.length < 2;
+  const now = T.map(t => t.key + t.title).join() + top; if (box.dataset.now === now) return; box.dataset.now = now;
+  box.replaceChildren(...T.map(t => { const b = el('button', {textContent: t.title}); b.setAttribute('aria-pressed', t.key === top); b.onclick = () => { if (t.key) openPanel(t.key); else { apanel = ''; apage = null; $('sgrid').scrollTop = 0; drawScan(); awSend({op: 'panel', key: ''}); awSend({op: 'run'}); } }; return b; }));
 }
 function drawScan() {
-  const v = aview; if (!v) { $('sstat').textContent = 'Starting…'; return; }
+  const v = aview || {panels: [], head: [], rows: [], filters: [], fields: [], status: 'Starting…', busy: true}; if (atab === 'market' && !apanel) { apanel = 'now'; awSend({op: 'panel', key: 'now'}); }
   drawTabs(v); $('sset').hidden = !!apanel;
   if (apanel) {
     const p = apage?.key === apanel ? apage.page : null; $('sstat').textContent = p?.status || 'Loading…'; $('sbar').hidden = !p?.busy; $('sbar').firstElementChild.style.width = (p?.progress || 0) * 100 + '%';
@@ -633,16 +653,34 @@ function drawScan() {
   const rows = v.rows.map(r => ({...r, top: Math.max(0, ...r.cells.filter(pass).map(c => c.rank))})).filter(r => !any || r.top > 0).sort((a, b) => b.top - a.top);
   // A chart that does not match the filters leaves its place empty, so that everything shown is a match.
   const cell = (r, c) => { const hide = any && c.tags && !pass(c), b = el('button', {className: !hide && c.tone ? 't-' + c.tone : 'off', title: c.note || ''}, hide ? '·' : c.a, ...(hide ? [] : [c.b, c.c].filter(Boolean).map(t => el('small', {textContent: t})))); b.setAttribute('aria-label', [r.name, c.tf, hide ? 'does not match the filters' : c.a, hide ? '' : c.b || '', hide ? '' : c.c || ''].filter(Boolean).join(', ')); b.onclick = () => openAt(r.id, c.tf); return el('td', {}, b); };
-  const y = $('sgrid').scrollTop; $('sgrid').replaceChildren(rows.length ? el('table', {}, el('thead', {}, el('tr', {}, el('th', {textContent: ''}), ...v.head.map(h => el('th', {textContent: h})))), el('tbody', {}, ...rows.map(r => el('tr', {}, el('th', {textContent: r.name}), ...r.cells.map(c => cell(r, c)))))) : el('p', {className: 's', textContent: v.busy ? 'Nothing matches yet.' : 'Nothing matches these filters now.'}), ...(v.help ? [el('p', {className: 's', textContent: v.help})] : [])); $('sgrid').scrollTop = y;
+  const ticker = r => { const b = el('button', {}, r.name, r.price ? el('small', {textContent: fmt(r.price)}) : null, isNum(r.chg) ? el('small', {className: r.chg >= 0 ? 'up' : 'dn', textContent: (r.chg >= 0 ? '+' : '') + (r.chg * 100).toFixed(1) + '%'}) : null); b.onclick = () => { ovOpen = true; openAt(r.id); }; return b; };
+  const y = $('sgrid').scrollTop; $('sgrid').replaceChildren(rows.length ? el('table', {}, el('thead', {}, el('tr', {}, el('th', {textContent: ''}), ...v.head.map(h => el('th', {textContent: h})))), el('tbody', {}, ...rows.map(r => el('tr', {}, el('th', {}, ticker(r)), ...r.cells.map(c => cell(r, c)))))) : el('p', {className: 's', textContent: v.busy ? 'Nothing matches yet.' : 'Nothing matches these filters now.'}), ...(v.help ? [el('p', {className: 's', textContent: v.help})] : [])); $('sgrid').scrollTop = y;
 }
 $('srun').onclick = () => addonAsk();
+/* ---------- add-on on the chart: zones and marks it finds, a line of context, and a page for the ticker ---------- */
+const OV = new DrawLayer(); let ovNo = 0, ovM = null, ovOpen = false, ovT = null; candles.attachPrimitive(OV);
+const TONE = {calm: '#8a78b0', cool: '#4a7be0', warm: '#d07a10', rise: '#0fa086', fall: '#e0455c'}, ovKey = () => S.symbol + '|' + S.tf;
+function ovAsk(now) { clearTimeout(ovT); ovT = setTimeout(() => { if (!aw || !bars.length || !live && Src.kind(S.symbol) !== 'my') return ovSet(null); const B = live && Src.kind(S.symbol) !== 'my' ? bars.slice(0, -1) : bars, a = new Float64Array(B.length * 6); B.forEach((b, i) => { a[i * 6] = b.openTime; a[i * 6 + 1] = b.open; a[i * 6 + 2] = b.high; a[i * 6 + 3] = b.low; a[i * 6 + 4] = b.close; a[i * 6 + 5] = b.volume || 0; }); awSend({op: 'chart', no: ++ovNo, id: S.symbol, tf: S.tf, cat: catOf(S.symbol), a}); }, now ? 0 : 400); }
+function ovSet(m) {
+  if (m && (m.no !== ovNo || m.id + '|' + m.tf !== ovKey())) return; ovM = m; $('rib').hidden = !m?.ribbon?.length;
+  if (m) { $('rib').replaceChildren(...m.ribbon.map(r => el('span', {className: r.tone ? 't-' + r.tone : '', textContent: r.text}))); $('rib').insertAdjacentHTML('beforeend', '<svg viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></svg>'); } ovDraw();
+  if (m && ovOpen) { ovOpen = false; detailSheet(); }
+}
+function ovDraw() {
+  const m = ovM, none = {bg: [], fills: [], linefills: [], boxes: [], lines: [], polys: [], shapes: [], labels: [], marks: []}; if (!m || S.ov === false || !bars.length) return OV.set(null, bars, tfMs(S.tf));
+  OV.bars = bars; OV.step = tfMs(S.tf); const at = t => Math.round(OV.idx(t)), w = Math.max(1, S.tf === 'D' ? 1 : 1);
+  OV.set({...none, boxes: m.zones.map(z => ({left: at(z.from) - .5, right: at(z.to) + .5 * w, top: z.top, bottom: z.bottom, bgcolor: TONE[z.tone] + (z.tone === 'warm' ? '33' : '1f'), border_color: TONE[z.tone] + (z.tone === 'warm' ? 'cc' : '00'), border_width: z.tone === 'warm' ? 1 : 0})), marks: m.marks.map(k => ({i: at(k.t), up: k.up, t: k.text, c: TONE[k.tone]})), zoneText: m.zones.map(z => ({i: at(z.from), y: z.above ? z.top : z.bottom, up: z.above, t: z.text, c: TONE[z.tone]}))}, bars, tfMs(S.tf));
+}
+function detailSheet() { if (!aw) return; sheet(Src.label(S.symbol) + ' ' + (TFS.find(t => t[0] === S.tf) || ['', S.tf])[1], el('p', {className: 's', textContent: 'Loading…'})); $('sheet').dataset.kind = 'detail'; awSend({op: 'detail', id: S.symbol, tf: S.tf, cat: catOf(S.symbol)}); }
+function drawDetail(m) { if (!$('sheet').open || $('sheet').dataset.kind !== 'detail' || m.id + '|' + m.tf !== ovKey()) return; const y = $('sb').scrollTop, t = btn(S.ov === false ? 'Show patterns on the chart' : 'Hide patterns on the chart', () => { S.ov = S.ov === false; saveS(); ovDraw(); drawDetail(m); }); $('sb').replaceChildren(drawPage(m.page, true), t); $('sb').scrollTop = y; }
+$('rib').onclick = detailSheet;
 $('sset').onclick = () => { if (!aview?.fields.length) return; const got = {}, box = el('div', {className: 'pane'}, ...aview.fields.map(f => { let val = f.value; got[f.key] = () => val; const w = el('div', {className: 'item'}, el('label', {textContent: f.label, htmlFor: 'af-' + f.key}));
     if (f.type === 'many') { const c = el('div', {className: 'chips', id: 'af-' + f.key}), fill = () => c.replaceChildren(...f.opts.map(([k, t]) => { const on = val.includes(k), b = btn(t, () => { val = on ? val.filter(x => x !== k) : [...val, k]; fill(); }); b.setAttribute('aria-pressed', on); return b; })); fill(); w.append(c); }
     else { const i = f.type === 'lines' ? el('textarea', {id: 'af-' + f.key, className: 'ta', value: val.join('\n'), style: 'min-height:170px'}) : el('input', {id: 'af-' + f.key, type: 'number', value: val, min: f.min, max: f.max}); got[f.key] = () => f.type === 'lines' ? i.value.split('\n') : +i.value; w.append(i); } return w; }));
   const save = s => { aset = s; s ? put('kv', s, 'addonset') : tx('kv', 'readwrite', o => o.delete('addonset')); awSend({op: 'set', set: s}); shut(); };
   sheet(addon.title + ' settings', box, el('div', {className: 'row'}, btn('Save', () => save(Object.fromEntries(Object.entries(got).map(([k, g]) => [k, g()]))), 'go'), btn('Use defaults', () => save(null)))); };
 /* ---------- tabs and start ---------- */
-function go(v) { if (v !== 'chart' && isFull()) setFull(false); if (v !== 'edit') flush(); if (v === 'edit' && !cur) { const s = byId(S.open) || scripts[0]; if (s) return openScript(s.id); v = 'lib'; toast('Create a script first.'); } for (const k of ['chart', 'scan', 'lib', 'edit']) $('v-' + k).hidden = k !== v; for (const b of document.querySelectorAll('nav [data-v]')) b.setAttribute('aria-selected', b.dataset.v === v); if (v === 'scan') { drawScan(); addonAsk(); } if (v === 'lib') { if (cur && !byId(cur.id)) cur = null; lib(); } }
+function go(v) { if (v !== 'chart' && isFull()) setFull(false); if (v !== 'edit') flush(); if (v === 'edit' && !cur) { const s = byId(S.open) || scripts[0]; if (s) return openScript(s.id); v = 'lib'; toast('Create a script first.'); } if (v === 'scan' || v === 'market') { if (atab !== v || (apanel ? (aview?.panels || []).find(t => t.key === apanel)?.tab : 'scan') !== v && !apanel.startsWith('dim:')) { apanels[atab] = apanel; if (atab !== v) { apanel = apanels[v] ?? (v === 'market' ? 'now' : ''); apage = null; } atab = v; } } const sec = v === 'market' ? 'scan' : v; for (const k of ['chart', 'scan', 'lib', 'edit']) $('v-' + k).hidden = k !== sec; for (const b of document.querySelectorAll('nav [data-v]')) b.setAttribute('aria-selected', b.dataset.v === (v === 'edit' ? 'lib' : v)); if (sec === 'scan') { drawScan(); addonAsk(); } if (v === 'lib') { if (cur && !byId(cur.id)) cur = null; lib(); } }
 for (const b of document.querySelectorAll('nav [data-v]')) b.onclick = () => { if (cur && !byId(cur.id)) cur = null; go(b.dataset.v); };
 (async () => {
   tfbar(); go('chart'); db = await openDb(); storeOK = !!db;
