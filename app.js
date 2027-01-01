@@ -580,9 +580,11 @@ addEventListener('pagehide', flush); document.addEventListener('visibilitychange
 // pocket/addon.json there names a script and its files. The script runs in its own worker, after data.js, and sends a table to show: the app itself knows nothing about what it calculates.
 let addon = null, aw = null, aview = null, afil = {}, aset = null;
 const awSend = m => aw?.postMessage(m);
+let starts = 0;
 async function addonStart() {
-  aw?.terminate(); aw = null; aview = null; $('scanb').hidden = !addon; if (!addon) { if (!$('v-scan').hidden) go('chart'); return; }
-  $('scanb').querySelector('span').textContent = addon.title; const src = await (await fetch('data.js')).text(); aw = new Worker(URL.createObjectURL(new Blob([src, '\n', addon.code], {type: 'text/javascript'})));
+  const me = ++starts; aw?.terminate(); aw = null; aview = null; $('scanb').hidden = !addon; if (!addon) { if (!$('v-scan').hidden) go('chart'); return; }
+  $('scanb').querySelector('span').textContent = addon.title; const src = await (await fetch('data.js')).text(); if (me !== starts) return; // a newer start is on its way
+  aw = new Worker(URL.createObjectURL(new Blob([src, '\n', addon.code], {type: 'text/javascript'})));
   aw.onmessage = ({data: m}) => { if (m.op !== 'view') return; const v = m.view; for (const f of v.filters) afil[f.key] ??= f.first; aview = v; if (!$('v-scan').hidden) drawScan(); };
   aw.onerror = e => { aview = {head: [], rows: [], filters: [], fields: [], status: 'The add-on stopped: ' + e.message}; if (!$('v-scan').hidden) drawScan(); };
   if (!$('v-scan').hidden) addonAsk();
@@ -590,13 +592,17 @@ async function addonStart() {
 // Starts working the first time the tab is opened, then looks for newly closed candles once a minute while it is on screen.
 let asked = null; function addonAsk() { if (!aw) return; if (asked !== aw) { asked = aw; awSend({op: 'start', assets: addon.assets, set: aset, mine: mineRaw}); } else awSend({op: 'run'}); }
 setInterval(() => { if (!document.hidden && !$('v-scan').hidden) addonAsk(); }, 6e4);
+// Git names a file by the SHA-1 of its content, so a download that arrived incomplete or changed is noticed.
+const gitSha = async buf => { const head = new TextEncoder().encode('blob ' + buf.byteLength + '\0'), all = new Uint8Array(head.length + buf.byteLength); all.set(head); all.set(new Uint8Array(buf), head.length); return [...new Uint8Array(await crypto.subtle.digest('SHA-1', all))].map(x => x.toString(16).padStart(2, '0')).join(''); };
+let addonBusy = false;
 async function loadAddon() {
-  if (!gh) return; const repo = gh.repo;
+  if (!gh || addonBusy) return; addonBusy = true; const repo = gh.repo;
   try { const t = (await (await ghGet('/git/trees/HEAD?recursive=1')).json()).tree, sha = p => t.find(f => f.path === p)?.sha, raw = async p => (await ghGet('/contents/' + p.split('/').map(encodeURIComponent).join('/'), true));
     if (!sha('pocket/addon.json')) { if (addon) { addon = null; tx('kv', 'readwrite', o => o.delete('addon')); addonStart(); } return; }
     const man = await (await raw('pocket/addon.json')).json(); if (man.v !== 1) return; const ver = [man.script, ...man.assets].map(sha).join() + man.title; if (addon?.repo === repo && addon.ver === ver) return;
-    const code = await (await raw(man.script)).text(), assets = {}; for (const p of man.assets) assets[p] = await (await raw(p)).arrayBuffer(); if (gh?.repo !== repo) return;
-    addon = {repo, ver, title: String(man.title).slice(0, 12), code, assets}; put('kv', addon, 'addon'); await addonStart(); } catch {}
+    const file = async p => { const b = await (await raw(p)).arrayBuffer(); if (await gitSha(b) !== sha(p)) throw new Error('damaged download'); return b; };
+    const code = new TextDecoder().decode(await file(man.script)), assets = {}; for (const p of man.assets) assets[p] = await file(p); if (gh?.repo !== repo) return;
+    addon = {repo, ver, title: String(man.title).slice(0, 12), code, assets}; put('kv', addon, 'addon'); await addonStart(); } catch {} finally { addonBusy = false; } // on any failure the working copy stays
 }
 const dropAddon = () => { addon = null; tx('kv', 'readwrite', o => o.delete('addon')); addonStart(); };
 function drawScan() {
