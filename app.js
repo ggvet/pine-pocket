@@ -578,19 +578,19 @@ addEventListener('pagehide', flush); document.addEventListener('visibilitychange
 
 /* ---------- add-on: a tab that lives in the connected private repository ---------- */
 // pocket/addon.json there names a script and its files. The script runs in its own worker, after data.js, and sends a table to show: the app itself knows nothing about what it calculates.
-let addon = null, aw = null, aview = null, afil = {}, aset = null;
+let addon = null, aw = null, aview = null, apage = null, apanel = '', afil = {}, aset = null;
 const awSend = m => aw?.postMessage(m);
 let starts = 0;
 async function addonStart() {
-  const me = ++starts; aw?.terminate(); aw = null; aview = null; $('scanb').hidden = !addon; if (!addon) { if (!$('v-scan').hidden) go('chart'); return; }
+  const me = ++starts; aw?.terminate(); aw = null; aview = null; apage = null; $('scanb').hidden = !addon; if (!addon) { if (!$('v-scan').hidden) go('chart'); return; }
   $('scanb').querySelector('span').textContent = addon.title; const src = await (await fetch('data.js')).text(); if (me !== starts) return; // a newer start is on its way
   aw = new Worker(URL.createObjectURL(new Blob([src, '\n', addon.code], {type: 'text/javascript'})));
-  aw.onmessage = ({data: m}) => { if (m.op !== 'view') return; const v = m.view; for (const f of v.filters) afil[f.key] ??= f.first; aview = v; if (!$('v-scan').hidden) drawScan(); };
+  aw.onmessage = ({data: m}) => { if (m.op === 'page') { if (m.key === apanel) { apage = m; if (!$('v-scan').hidden) drawScan(); } return; } if (m.op !== 'view') return; const v = m.view; for (const f of v.filters) afil[f.key] ??= f.first; aview = v; if (!$('v-scan').hidden) drawScan(); };
   aw.onerror = e => { aview = {head: [], rows: [], filters: [], fields: [], status: 'The add-on stopped: ' + e.message}; if (!$('v-scan').hidden) drawScan(); };
   if (!$('v-scan').hidden) addonAsk();
 }
 // Starts working the first time the tab is opened, then looks for newly closed candles once a minute while it is on screen.
-let asked = null; function addonAsk() { if (!aw) return; if (asked !== aw) { asked = aw; awSend({op: 'start', assets: addon.assets, set: aset, mine: mineRaw}); } else awSend({op: 'run'}); }
+let asked = null; function addonAsk() { if (!aw) return; if (asked !== aw) { asked = aw; awSend({op: 'start', assets: addon.assets, set: aset, mine: mineRaw}); } else awSend({op: 'run'}); if (apanel) awSend({op: 'panel', key: apanel}); }
 setInterval(() => { if (!document.hidden && !$('v-scan').hidden) addonAsk(); }, 6e4);
 // Git names a file by the SHA-1 of its content, so a download that arrived incomplete or changed is noticed.
 const gitSha = async buf => { const head = new TextEncoder().encode('blob ' + buf.byteLength + '\0'), all = new Uint8Array(head.length + buf.byteLength); all.set(head); all.set(new Uint8Array(buf), head.length); return [...new Uint8Array(await crypto.subtle.digest('SHA-1', all))].map(x => x.toString(16).padStart(2, '0')).join(''); };
@@ -605,15 +605,34 @@ async function loadAddon() {
     addon = {repo, ver, title: String(man.title).slice(0, 12), code, assets}; put('kv', addon, 'addon'); await addonStart(); } catch {} finally { addonBusy = false; } // on any failure the working copy stays
 }
 const dropAddon = () => { addon = null; tx('kv', 'readwrite', o => o.delete('addon')); addonStart(); };
+// Panels: the add-on names them and sends each one as sections of text, cards and tables. The first panel is the grid of charts.
+const openAt = (id, tf) => { S.symbol = id; if (tf) S.tf = tf; go('chart'); load(); };
+function drawPage(p) {
+  const num = x => typeof x === 'number' && Number.isFinite(x), line = a => { const lo = Math.min(...a), hi = Math.max(...a), h = hi - lo || 1, s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), l = document.createElementNS('http://www.w3.org/2000/svg', 'polyline'); s.setAttribute('viewBox', '0 0 100 30'); s.setAttribute('preserveAspectRatio', 'none'); s.setAttribute('aria-hidden', 'true'); l.setAttribute('points', a.map((y, i) => (i / (a.length - 1) * 100).toFixed(2) + ',' + (28 - (y - lo) / h * 26).toFixed(2)).join(' ')); for (const [k, x] of [['fill', 'none'], ['stroke', 'currentColor'], ['stroke-width', '1.5'], ['vector-effect', 'non-scaling-stroke']]) l.setAttribute(k, x); s.append(l); return s; };
+  const card = c => { const e = el(c.id ? 'button' : 'div', {className: 'cd'}, el('span', {}, el('b', {textContent: c.name}), ...(c.tag ? [el('span', {className: 'tg' + (c.tone ? ' t-' + c.tone : ''), textContent: c.tag})] : [])), el('span', {className: 'v', textContent: c.value ?? ''}), ...(c.line?.length > 2 && c.line.every(num) ? [line(c.line)] : []), ...(num(c.pos) ? [el('span', {className: 'ps'}, el('i', {style: 'left:' + Math.max(1, Math.min(99, c.pos * 100)) + '%'}))] : []), ...(c.text ? [el('span', {className: 'x', textContent: c.text})] : [])); if (c.id) e.onclick = () => openAt(c.id, c.tf || 'D'); return e; };
+  const table = s => el('div', {className: 'wide'}, el('table', {}, el('thead', {}, el('tr', {}, ...s.head.map((h, i) => el('th', {textContent: h, className: s.num?.includes(i) ? 'n' : ''})))), el('tbody', {}, ...s.rows.map(r => el('tr', {}, ...r.cells.map((c, i) => { const t = el('td', {className: s.num?.includes(i) ? 'n' : ''}); if (r.id && i === s.link) { const b = el('button', {textContent: c}); b.onclick = () => openAt(r.id, 'D'); t.append(b); } else t.textContent = c; return t; }))))));
+  return el('div', {className: 'pg'}, ...(p.lead ? [el('p', {className: 'lead', textContent: p.lead})] : []), ...(p.sections || []).flatMap(s => [s.title ? el('h3', {textContent: s.title}) : null, ...[].concat(s.text || []).map(t => el('p', {textContent: t})), s.cards ? el('div', {className: 'cds'}, ...s.cards.map(card)) : null, s.rows ? table(s) : null].filter(Boolean)));
+}
+function drawTabs(v) {
+  const T = v.panels || [], box = $('stabs'); box.hidden = T.length < 2; if (!T.some(t => t.key === apanel)) apanel = '';
+  const now = T.map(t => t.key + t.title).join() + apanel; if (box.dataset.now === now) return; box.dataset.now = now;
+  box.replaceChildren(...T.map(t => { const b = el('button', {textContent: t.title}); b.setAttribute('aria-pressed', t.key === apanel); b.onclick = () => { apanel = t.key; apage = null; $('sgrid').scrollTop = 0; drawScan(); if (apanel) awSend({op: 'panel', key: apanel}); }; return b; }));
+}
 function drawScan() {
   const v = aview; if (!v) { $('sstat').textContent = 'Starting…'; return; }
+  drawTabs(v); $('sset').hidden = !!apanel;
+  if (apanel) {
+    const p = apage?.key === apanel ? apage.page : null; $('sstat').textContent = p?.status || 'Loading…'; $('sbar').hidden = !p?.busy; $('sbar').firstElementChild.style.width = (p?.progress || 0) * 100 + '%';
+    $('sfil').replaceChildren(...(p?.choice ? [el('div', {className: 'fg'}, ...p.choice.opts.map(([k, t]) => { const b = el('button', {textContent: t}); b.setAttribute('aria-pressed', k === p.choice.value); b.onclick = () => awSend({op: 'panel', key: apanel, choice: k}); return b; }))] : []));
+    const y = $('sgrid').scrollTop; $('sgrid').replaceChildren(...(p ? [drawPage(p)] : [])); $('sgrid').scrollTop = y; return;
+  }
   $('sstat').textContent = v.status || ''; $('sbar').hidden = !v.busy; $('sbar').firstElementChild.style.width = (v.progress || 0) * 100 + '%';
   const pass = c => c.tags && v.filters.every(f => !afil[f.key]?.length || [].concat(c.tags[f.key]).some(x => afil[f.key].includes(x))), any = v.filters.some(f => afil[f.key]?.length);
   // One group of buttons per filter. The dots show the colours that a choice has in the table.
   $('sfil').replaceChildren(...v.filters.map(f => el('div', {className: 'fg'}, ...f.opts.map(([k, t, tones]) => { const on = afil[f.key].includes(k), b = el('button', {}, ...(tones || []).map(x => el('i', {className: 't-' + x})), t); b.onclick = () => { afil[f.key] = on ? afil[f.key].filter(x => x !== k) : [...afil[f.key], k]; drawScan(); }; b.setAttribute('aria-pressed', on); return b; }))));
   const rows = v.rows.map(r => ({...r, top: Math.max(0, ...r.cells.filter(pass).map(c => c.rank))})).filter(r => !any || r.top > 0).sort((a, b) => b.top - a.top);
   // A chart that does not match the filters leaves its place empty, so that everything shown is a match.
-  const cell = (r, c) => { const hide = any && c.tags && !pass(c), b = el('button', {className: !hide && c.tone ? 't-' + c.tone : 'off', title: c.note || ''}, hide ? '·' : c.a, ...(hide ? [] : [c.b, c.c].filter(Boolean).map(t => el('small', {textContent: t})))); b.setAttribute('aria-label', [r.name, c.tf, hide ? 'does not match the filters' : c.a, hide ? '' : c.b || '', hide ? '' : c.c || ''].filter(Boolean).join(', ')); b.onclick = () => { S.symbol = r.id; S.tf = c.tf; go('chart'); load(); }; return el('td', {}, b); };
+  const cell = (r, c) => { const hide = any && c.tags && !pass(c), b = el('button', {className: !hide && c.tone ? 't-' + c.tone : 'off', title: c.note || ''}, hide ? '·' : c.a, ...(hide ? [] : [c.b, c.c].filter(Boolean).map(t => el('small', {textContent: t})))); b.setAttribute('aria-label', [r.name, c.tf, hide ? 'does not match the filters' : c.a, hide ? '' : c.b || '', hide ? '' : c.c || ''].filter(Boolean).join(', ')); b.onclick = () => openAt(r.id, c.tf); return el('td', {}, b); };
   const y = $('sgrid').scrollTop; $('sgrid').replaceChildren(rows.length ? el('table', {}, el('thead', {}, el('tr', {}, el('th', {textContent: ''}), ...v.head.map(h => el('th', {textContent: h})))), el('tbody', {}, ...rows.map(r => el('tr', {}, el('th', {textContent: r.name}), ...r.cells.map(c => cell(r, c)))))) : el('p', {className: 's', textContent: v.busy ? 'Nothing matches yet.' : 'Nothing matches these filters now.'}), ...(v.help ? [el('p', {className: 's', textContent: v.help})] : [])); $('sgrid').scrollTop = y;
 }
 $('srun').onclick = () => addonAsk();
