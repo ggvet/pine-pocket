@@ -4,7 +4,7 @@ const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.crea
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const TFS = [['1','1m'],['5','5m'],['15','15m'],['30','30m'],['60','1h'],['240','4h'],['D','1D'],['W','1W'],['M','1M']];
 const tfMs = t => ({D: 864e5, W: 6048e5, M: 2592e6})[t] || t * 6e4;
-let toastT; const toast = m => { $('toast').textContent = m; $('toast').hidden = false; clearTimeout(toastT); toastT = setTimeout(() => $('toast').hidden = true, 3200); };
+let toastT; const toast = (m, ms = 3200) => { $('toast').textContent = m; $('toast').hidden = false; clearTimeout(toastT); toastT = setTimeout(() => $('toast').hidden = true, ms); };
 
 /* ---------- storage: IndexedDB, falling back to memory ---------- */
 let db = null, storeOK = true;
@@ -586,7 +586,7 @@ async function addonStart() {
   const me = ++starts; aw?.terminate(); aw = null; aview = null; apage = null; asked = null; ovSet(null); const tabs = addon?.tabs || (addon ? [{key: 'scan', title: addon.title}] : []); for (const k of ['scan', 'market']) { const t = tabs.find(x => x.key === k); $(k + 'b').hidden = !t; if (t) $(k + 'b').querySelector('span').textContent = String(t.title).slice(0, 12); } if (!addon) { if (!$('v-scan').hidden) go('chart'); return; }
   const src = await (await fetch('data.js')).text(); if (me !== starts) return; // a newer start is on its way
   aw = new Worker(URL.createObjectURL(new Blob([src, '\n', addon.code], {type: 'text/javascript'})));
-  aw.onmessage = ({data: m}) => { if (m.op === 'chart') return ovSet(m); if (m.op === 'detail') return drawDetail(m); if (m.op === 'page') { if (m.key === apanel) { apage = m; if (!$('v-scan').hidden) drawScan(); } return; } if (m.op !== 'view') return; const v = m.view; for (const f of v.filters) afil[f.key] ??= f.first; aview = v; if (!$('v-scan').hidden) drawScan(); };
+  aw.onmessage = ({data: m}) => { if (m.op === 'chart') return ovSet(m); if (m.op === 'detail') return drawDetail(m); if (m.op === 'flash') { if (!document.hidden && !(apanel === 'news' && !$('v-scan').hidden)) toast(m.text, 8000); return; } if (m.op === 'page') { if (m.key === apanel) { if (m.page.live && apage?.page.live && apage.page.top !== m.page.top && $('sgrid').scrollTop > 60 && !$('v-scan').hidden) { aNext = m; $('snew').hidden = false; return; } aNext = null; $('snew').hidden = true; apage = m; if (!$('v-scan').hidden) drawScan(); } return; } if (m.op !== 'view') return; const v = m.view; for (const f of v.filters) afil[f.key] ??= f.first; aview = v; if (!$('v-scan').hidden) drawScan(); };
   aw.onerror = e => { aview = {head: [], rows: [], filters: [], fields: [], status: 'The add-on stopped: ' + e.message}; if (!$('v-scan').hidden) drawScan(); };
   awStart(); ovAsk(true); if (!$('v-scan').hidden) addonAsk();
 }
@@ -610,7 +610,7 @@ const dropAddon = () => { addon = null; tx('kv', 'readwrite', o => o.delete('add
 // Panels: the add-on names them and sends each one as sections of text, cards and tables. The first panel is the grid of charts.
 const openAt = (id, tf) => { S.symbol = id; if (tf) S.tf = tf; go('chart'); load(); };
 const svgEl = (t, o) => { const e = document.createElementNS('http://www.w3.org/2000/svg', t); for (const k in o) e.setAttribute(k, o[k]); return e; }, isNum = x => typeof x === 'number' && Number.isFinite(x);
-const openPanel = (k, back) => { if (apanel) aScroll[apanel] = $('sgrid').scrollTop; aWant = back ? aScroll[k] || 0 : 0; apanel = k; apage = null; $('sgrid').scrollTop = 0; drawScan(); awSend({op: 'panel', key: k}); };
+const openPanel = (k, back) => { if (apanel) aScroll[apanel] = $('sgrid').scrollTop; aWant = back ? aScroll[k] || 0 : 0; aNext = null; $('snew').hidden = true; apanel = k; apage = null; $('sgrid').scrollTop = 0; drawScan(); awSend({op: 'panel', key: k}); };
 // Past cases on one scale: a thin line for the middle 80%, a thick one for the middle half, a mark at the middle case; or one dot per case when there are few. The dashed line is "no change".
 function spread(d) {
   const all = d.rows.flatMap(r => [...r.q, ...(r.dots || [])]), lo = Math.min(0, ...all), hi = Math.max(0, ...all), x = v => 3 + (v - lo) / (hi - lo || 1) * 294, f = v => (v > 0 ? '+' : '') + (Math.abs(v) >= 10 ? v.toFixed(0) : v.toFixed(1)) + '%';
@@ -640,7 +640,7 @@ function tiles(T) {
     if (w >= h) { x += t; w -= t; } else { y += t; h -= t; } i = j; } return box;
 }
 const grid = g => { const t = el('table', {className: 'gm'}, el('thead', {}, el('tr', {}, el('th'), ...g.names.map(n => el('th', {textContent: n})))), el('tbody', {}, ...g.v.map((R, i) => el('tr', {}, el('th', {textContent: g.names[i]}), ...R.map((v, j) => el('td', {textContent: i === j ? '' : isNum(v) ? v.toFixed(2) : '-', style: i === j || !isNum(v) ? '' : `background:color-mix(in srgb, ${v >= 0 ? 'var(--act)' : 'var(--fall)'} ${Math.round(Math.abs(v) * 75)}%, transparent);color:${Math.abs(v) > .6 ? 'var(--on)' : 'inherit'}`})))))); return el('div', {className: 'wide'}, t); };
-const aScroll = {}, aSide = {}; let aWant = 0;
+let aNext = null; const aScroll = {}, aSide = {}; let aWant = 0;
 function drawPage(p, inSheet) {
   const lgd = (L, lim) => L?.length || lim?.length ? el('div', {className: 'lgd top'}, ...(L || []).map(([c, t]) => el('span', {}, el('i', {className: c ? 't-' + c : ''}), t)), ...(lim || []).filter(k => LIMW[k]).map(k => { const e = el('span', {className: 'lk'}); e.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${LIMW[k][1]}</svg>`; e.append(LIMW[k][0]); return e; })) : null;
   const line = a => { const lo = Math.min(...a), hi = Math.max(...a), h = hi - lo || 1, s = svgEl('svg', {viewBox: '0 0 100 30', preserveAspectRatio: 'none', 'aria-hidden': 'true'}); s.append(svgEl('polyline', {points: a.map((y, i) => (i / (a.length - 1) * 100).toFixed(2) + ',' + (28 - (y - lo) / h * 26).toFixed(2)).join(' '), fill: 'none', stroke: 'currentColor', 'stroke-width': 1.5, 'vector-effect': 'non-scaling-stroke'})); return s; };
@@ -688,7 +688,7 @@ const TONE = {calm: '#8a78b0', cool: '#4a7be0', warm: '#d07a10', rise: '#0fa086'
 function ovAsk(now) { clearTimeout(ovT); ovT = setTimeout(() => { if (!aw || !bars.length || !live && Src.kind(S.symbol) !== 'my') return ovSet(null); const B = live && Src.kind(S.symbol) !== 'my' ? bars.slice(0, -1) : bars, a = new Float64Array(B.length * 6); B.forEach((b, i) => { a[i * 6] = b.openTime; a[i * 6 + 1] = b.open; a[i * 6 + 2] = b.high; a[i * 6 + 3] = b.low; a[i * 6 + 4] = b.close; a[i * 6 + 5] = b.volume || 0; }); awSend({op: 'chart', no: ++ovNo, id: S.symbol, tf: S.tf, cat: catOf(S.symbol), a}); }, now ? 0 : 400); }
 function ovSet(m) {
   if (m && (m.no !== ovNo || m.id + '|' + m.tf !== ovKey())) return; ovM = m; $('rib').hidden = !m?.ribbon?.length;
-  if (m) { $('rib').replaceChildren(...m.ribbon.map(r => el('span', {className: r.tone ? 't-' + r.tone : '', textContent: r.text}))); $('rib').insertAdjacentHTML('beforeend', '<svg viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></svg>'); } ovDraw();
+  if (m) { $('rib').replaceChildren(el('b', {textContent: 'Details'}), ...m.ribbon.map(r => el('span', {className: r.tone ? 't-' + r.tone : '', textContent: r.text}))); $('rib').insertAdjacentHTML('beforeend', '<svg viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></svg>'); } ovDraw();
   if (m && ovOpen) { ovOpen = false; detailSheet(); }
 }
 function ovDraw() {
@@ -698,7 +698,7 @@ function ovDraw() {
 }
 function detailSheet() { if (!aw) return; sheet(Src.label(S.symbol) + ' ' + (TFS.find(t => t[0] === S.tf) || ['', S.tf])[1], el('p', {className: 's', textContent: 'Loading…'})); $('sheet').dataset.kind = 'detail'; awSend({op: 'detail', id: S.symbol, tf: S.tf, cat: catOf(S.symbol)}); }
 function drawDetail(m) { if (!$('sheet').open || $('sheet').dataset.kind !== 'detail' || m.id + '|' + m.tf !== ovKey()) return; const y = $('sb').scrollTop, t = btn(S.ov === false ? 'Show patterns on the chart' : 'Hide patterns on the chart', () => { S.ov = S.ov === false; saveS(); ovDraw(); drawDetail(m); }); $('sb').replaceChildren(drawPage(m.page, true), t); $('sb').scrollTop = y; }
-$('rib').onclick = detailSheet;
+$('rib').onclick = detailSheet; $('snew').onclick = () => { if (aNext) apage = aNext; aNext = null; $('snew').hidden = true; $('sgrid').scrollTop = 0; drawScan(); };
 $('sset').onclick = () => { if (!aview?.fields.length) return; const got = {}, box = el('div', {className: 'pane'}, ...aview.fields.map(f => { let val = f.value; got[f.key] = () => val; const w = el('div', {className: 'item'}, el('label', {textContent: f.label, htmlFor: 'af-' + f.key}));
     if (f.type === 'many') { const c = el('div', {className: 'chips', id: 'af-' + f.key}), fill = () => c.replaceChildren(...f.opts.map(([k, t]) => { const on = val.includes(k), b = btn(t, () => { val = on ? val.filter(x => x !== k) : [...val, k]; fill(); }); b.setAttribute('aria-pressed', on); return b; })); fill(); w.append(c); }
     else { const i = f.type === 'lines' ? el('textarea', {id: 'af-' + f.key, className: 'ta', value: val.join('\n'), style: 'min-height:170px'}) : el('input', {id: 'af-' + f.key, type: 'number', value: val, min: f.min, max: f.max}); got[f.key] = () => f.type === 'lines' ? i.value.split('\n') : +i.value; w.append(i); } return w; }));
