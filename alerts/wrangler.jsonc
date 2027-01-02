@@ -1,0 +1,11 @@
+{
+  "name": "pine-alerts",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-01",
+  "triggers": {"crons": ["* * * * *"]},
+  "durable_objects": {"bindings": [{"name": "WATCH", "class_name": "Watch"}]},
+  "migrations": [{"tag": "v1", "new_sqlite_classes": ["Watch"]}],
+  "observability": {"enabled": true},
+  "workers_dev": false,
+  "preview_urls": false
+}

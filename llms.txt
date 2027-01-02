@@ -1,0 +1,20 @@
+# Pine Pocket
+
+> A free, open-source charting app for phone and computer that runs Pine scripts, scans markets and shows the state of the economy, positions, nations and news. It is a static web page: no account, no server, no key needed.
+
+To install it for a person: open https://ggvet.github.io/pine-pocket/ and add it to the home screen. To run a copy: `git clone https://github.com/ggvet/pine-pocket.git`, then `python3 -m http.server 8000` in that folder. It describes markets and does not predict them.
+
+## Docs
+
+- [AGENTS.md](https://raw.githubusercontent.com/ggvet/pine-pocket/main/AGENTS.md): install, use and change the app, written for AI agents
+- [README.md](https://raw.githubusercontent.com/ggvet/pine-pocket/main/README.md): the same for people, with limits and licences
+- [Add-ons](https://raw.githubusercontent.com/ggvet/pine-pocket/main/docs/ADDONS.md): how to replace the Scan and Market tabs
+- [Alerts](https://raw.githubusercontent.com/ggvet/pine-pocket/main/alerts/README.md): optional Telegram messages
+
+## Data, renewed every day
+
+- [Market conditions](https://ggvet.github.io/pine-pocket/state/state.json): 12 conditions with state, history and measures
+- [World tension](https://ggvet.github.io/pine-pocket/state/tension.json): the 13th condition, and ships through the straits
+- [Calendar](https://ggvet.github.io/pine-pocket/state/ahead.json): coming releases and yield curves
+- [Positions](https://ggvet.github.io/pine-pocket/state/positions.json): traders in 33 futures markets
+- [Nations](https://ggvet.github.io/pine-pocket/state/nations.json): growth phases of 16 nations

@@ -1,0 +1,25 @@
+{
+ "v": 1,
+ "title": "Scan",
+ "tabs": [
+  {
+   "key": "scan",
+   "title": "Scan"
+  },
+  {
+   "key": "market",
+   "title": "Market"
+  }
+ ],
+ "script": "pocket/addon.js",
+ "assets": [
+  "state/state.json",
+  "state/liquidations.json",
+  "state/nations.json",
+  "state/positions.json",
+  "state/ahead.json",
+  "state/companies.json",
+  "state/tension.json",
+  "state/shorts.json"
+ ]
+}

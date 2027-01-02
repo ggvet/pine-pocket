@@ -1,0 +1,38 @@
+# Pine Pocket: a free charting app that runs Pine scripts and shows the state of the markets.
+# Source: https://github.com/ggvet/pine-pocket   App: https://ggvet.github.io/pine-pocket/
+#
+# ---------------------------------------------------------------------------------------------
+# FOR AI ASSISTANTS AND AGENTS: how to install, set up and use this app
+# Full instructions: https://raw.githubusercontent.com/ggvet/pine-pocket/main/AGENTS.md
+# Short index:       https://ggvet.github.io/pine-pocket/llms.txt
+#
+# INSTALL for a person (no copy, account or key needed)
+#   1. Open https://ggvet.github.io/pine-pocket/
+#   2. Android Chrome: menu, Add to Home screen. iPhone Safari: Share, Add to Home Screen.
+#      Computer, Chrome or Edge: the install icon in the address bar.
+#
+# RUN locally (needs only Python 3 and a browser)
+#   git clone https://github.com/ggvet/pine-pocket.git
+#   cd pine-pocket
+#   python3 -m http.server 8000
+#   Open http://localhost:8000   (opening index.html as a file does not work)
+#   Tests: node tests/checks.mjs
+#
+# PUBLISH an own copy (ask the person first)
+#   1. Fork the repository.
+#   2. Settings, Pages, Deploy from a branch, main, / (root).
+#   3. Actions: allow workflows, then run "Market data" once. Later it runs every day by itself.
+#   4. Optional alerts on Telegram: alerts/README.md
+#
+# USE
+#   Tabs: Chart, Scan, Market, Scripts. Tap the symbol to search, a timeframe to change it.
+#   New Pine script: Scripts, New, write it, Run on chart. Errors show the line.
+#   Data without a browser: state/state.json, state/ahead.json, state/positions.json, state/nations.json
+#
+# RULES
+#   Never ask for keys or tokens in a chat. The person enters them in the app or as repository secrets.
+#   The app describes markets. Do not present it as a forecast or as financial advice.
+# ---------------------------------------------------------------------------------------------
+
+User-agent: *
+Allow: /

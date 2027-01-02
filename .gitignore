@@ -1,0 +1,5 @@
+market-data/market.json
+__pycache__/
+node_modules/
+.wrangler/
+.dev.vars

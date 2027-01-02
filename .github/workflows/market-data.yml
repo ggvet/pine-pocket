@@ -1,0 +1,67 @@
+name: Market data
+# Works out the state of the market and writes the small files that the app reads.
+# The collected series stay in the job's cache and are not committed: see market-data/publish.py.
+on:
+  schedule: # UTC: after the US data releases, and after the US close
+    - cron: '27 15 * * 1-5'
+    - cron: '33 23 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/market-data.yml', 'market-data/*.py', 'state/*.py']
+permissions:
+  contents: write
+  pages: write
+concurrency: market-data
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        with:
+          path: market-data/market.json
+          key: market-${{ github.run_id }}
+          restore-keys: market-
+      - name: Collect # the first run reads the whole history and takes longer
+        run: python3 market-data/collect.py && python3 market-data/publish.py
+      - uses: actions/cache/save@v4
+        with:
+          path: market-data/market.json
+          key: market-${{ github.run_id }}
+      - name: Market state
+        continue-on-error: true
+        run: python3 state/build.py
+      - name: Nations
+        continue-on-error: true
+        run: python3 state/nations.py
+      - name: Positions
+        continue-on-error: true
+        run: python3 state/positions.py
+      - name: Calendar and yield curves
+        continue-on-error: true
+        run: python3 state/ahead.py
+      - name: World tension
+        continue-on-error: true
+        run: pip install -q --break-system-packages xlrd==2.0.1 && python3 state/tension.py
+      - name: Shares sold short
+        continue-on-error: true
+        run: python3 state/shorts.py
+      - name: Liquidation prices
+        continue-on-error: true
+        run: python3 state/liquidations.py
+      - name: Save
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node tests/checks.mjs
+          git add market-data/open.json state/*.json
+          git diff --cached --quiet && exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -qm "Update market data"
+          git pull -q --rebase
+          git push
+          # A push made by a job does not publish the site by itself.
+          gh api -X POST "repos/$GITHUB_REPOSITORY/pages/builds" || echo "::warning::GitHub Pages is not switched on for this repository"

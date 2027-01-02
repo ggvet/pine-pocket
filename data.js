@@ -1,6 +1,6 @@
 // Where prices come from. Used by the page and by the script engine.
 // Symbol ids: BTCUSDT = Binance, xyz:TSLA = Hyperliquid perpetual, okx:AAPL-USDT-SWAP = OKX perpetual, kr:EURUSD = Kraken,
-// krx:AAPLxUSD = Kraken tokenized share, td:AAPL or td:ENEL@XMIL = Twelve Data, my:VIX = market-data/market.json in the connected private repository.
+// krx:AAPLxUSD = Kraken tokenized share, td:AAPL or td:ENEL@XMIL = Twelve Data, my:VIX = the daily market file (market-data/open.json, or market.json of a connected repository).
 const Src = (() => {
   const BA = 'https://data-api.binance.vision/api/v3/', HL = 'https://api.hyperliquid.xyz/info', TD = 'https://api.twelvedata.com/';
   const norm = t => ({'1D': 'D', '1W': 'W', '1M': 'M'})[t] || String(t);
@@ -101,6 +101,6 @@ const Src = (() => {
   }
   const search = async q => { const j = await (await get(TD + 'symbol_search?' + new URLSearchParams({symbol: q, outputsize: 30}))).json(); return (j.data || []).filter(x => /stock|etf|currency|index|receipt|trust|reit/i.test(x.instrument_type)).map(x => ({id: 'td:' + x.symbol + (/^(United States|)$/.test(x.country) ? '' : '@' + x.mic_code), n: x.instrument_name, c: [x.instrument_type, x.exchange === 'PHYSICAL CURRENCY' ? '' : x.exchange, x.country].filter(Boolean).join(', '), us: /^(United States|)$/.test(x.country)})); };
   const label = id => id.startsWith('okx:') ? id.slice(4).replace('-USDT-SWAP', '') : id.startsWith('krx:') ? id.slice(4).replace(/USD$/, '') : id.replace(/^[a-z]+:/, '').split('@')[0].replace(/^XBT/, 'BTC').replace(/^XDG/, 'DOGE');
-  const from = (id, own) => own ? 'Your file' : ({my: 'Your market data', td: 'Twelve Data', hl: 'Perpetual, Hyperliquid', okx: 'Perpetual, OKX', kr: 'Kraken', krx: 'Tokenized share, Kraken', binance: 'Binance'})[kind(id)];
+  const from = (id, own) => own ? 'Your file' : ({my: 'Daily market data', td: 'Twelve Data', hl: 'Perpetual, Hyperliquid', okx: 'Perpetual, OKX', kr: 'Kraken', krx: 'Tokenized share, Kraken', binance: 'Binance'})[kind(id)];
   return {setMine, mineName, mineList, bars, list, search, kind, label, from, ms, norm, BI};
 })();

@@ -82,7 +82,7 @@ class DrawLayer {
       for (const x of R.labels) this.label(g, x);
       for (const m of R.marks) if (m.i >= a && m.i <= b) this.mark(g, m, sp);
       // Names of zones, left out where they would overlap
-      if (R.zoneText && sp > 2.5) { let end = -1e9, was = 0; g.font = '11px system-ui,sans-serif'; for (const z of R.zoneText) { if (z.i < a - 60 || z.i > b) continue; const x = this.x(z.i), y = this.y(z.y), w = g.measureText(z.t).width; if (x === null || y === null || x < end && Math.abs(y - was) < 14) continue; g.fillStyle = z.c; g.textAlign = 'left'; g.textBaseline = 'middle'; g.fillText(z.t, x, y + (z.up ? -8 : 9)); end = x + w + 4; was = y; } }
+      if (R.zoneText && sp > 2.5) { let end = -1e9, was = 0; g.font = '11px Archivo,system-ui,sans-serif'; for (const z of R.zoneText) { if (z.i < a - 60 || z.i > b) continue; const x = this.x(z.i), y = this.y(z.y), w = g.measureText(z.t).width; if (x === null || y === null || x < end && Math.abs(y - was) < 14) continue; g.fillStyle = z.c; g.textAlign = 'left'; g.textBaseline = 'middle'; g.fillText(z.t, x, y + (z.up ? -8 : 9)); end = x + w + 4; was = y; } }
     }
     g.restore();
   }
@@ -172,5 +172,30 @@ class DrawLayer {
     const B = this.bars[m.i]; if (!B) return; const x = this.x(m.i), y = this.y(m.up ? B.low : B.high); if (y === null) return;
     const r = Math.min(6, Math.max(4, sp * .5)); g.fillStyle = m.c; this.glyph(g, m.up ? 'arrowup' : 'arrowdown', x, y + (m.up ? r + 6 : -r - 6), r);
     if (sp > 5) this.text(g, m.t, x, y + (m.up ? r + 22 : -r - 22), m.c, 10);
+  }
+}
+
+// Heat behind the candles: how large each candle is against the middle range of the 100 candles before it.
+class Heat {
+  constructor() { this.B = []; this.lv = []; this.on = true; this.colors = []; const self = this; this.views = [{zOrder: () => 'bottom', renderer: () => ({draw: t => t.useMediaCoordinateSpace(s => self.paint(s.context, s.mediaSize))})}]; }
+  attached({chart, requestUpdate}) { this.chart = chart; this.req = requestUpdate; }
+  detached() { this.chart = null; }
+  updateAllViews() {}
+  paneViews() { return this.views; }
+  look(colors, on) { this.colors = colors; this.on = on; this.req && this.req(); }
+  data(B) { // everything again when candles were added or replaced, otherwise only the last one
+    const n = B.length, z = this.B.length; if (n !== z || !n || B[0].openTime !== this.B[0]?.openTime || B[n - 1].openTime !== this.B[z - 1]?.openTime) this.lv = Heat.levels(B); else this.lv[n - 1] = Heat.level(Heat.range(B, n - 1), this.mid = Heat.middle(B, n - 1));
+    this.B = B; this.req && this.req();
+  }
+  static range(B, i) { const b = B[i], c = i ? B[i - 1].close : b.open; return Math.max(b.high, c) - Math.min(b.low, c); }
+  static level(r, m) { return !(m > 0) ? 0 : r >= 4 * m ? 3 : r >= 2.5 * m ? 2 : r >= 1.5 * m ? 1 : 0; }
+  static middle(B, i) { const a = []; for (let k = Math.max(0, i - 100); k < i; k++) a.push(Heat.range(B, k)); return a.length < 30 ? 0 : a.sort((x, y) => x - y)[a.length >> 1]; }
+  static levels(B) { // a sorted window that moves along, so that long histories stay fast
+    const W = [], R = [], out = new Uint8Array(B.length), at = v => { let a = 0, b = W.length; while (a < b) { const m = (a + b) >> 1; W[m] < v ? a = m + 1 : b = m; } return a; };
+    for (let i = 0; i < B.length; i++) { const r = Heat.range(B, i); out[i] = W.length < 30 ? 0 : Heat.level(r, W[W.length >> 1]); W.splice(at(r), 0, r); R.push(r); if (R.length > 100) W.splice(at(R[R.length - 101]), 1); } return out;
+  }
+  paint(g, {height: H}) {
+    if (!this.on || !this.chart || !this.B.length) return; const T = this.chart.timeScale(), v = T.getVisibleLogicalRange(); if (!v) return; const x0 = T.logicalToCoordinate(0), sp = (T.logicalToCoordinate(1000) - x0) / 1000, b = Math.min(this.lv.length - 1, Math.ceil(v.to));
+    for (let i = Math.max(0, Math.floor(v.from)); i <= b; i++) { const k = this.lv[i]; if (!k) continue; let j = i; while (j < b && this.lv[j + 1] === k) j++; g.fillStyle = this.colors[k - 1]; g.fillRect(x0 + (i - .5) * sp, 0, (j - i + 1) * sp, H); i = j; }
   }
 }
