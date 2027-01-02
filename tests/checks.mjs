@@ -2,9 +2,10 @@
 import fs from 'fs'; import vm from 'vm'; import assert from 'assert'; import path from 'path';
 const R = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..'), rd = f => fs.readFileSync(path.join(R, f), 'utf8'); let n = 0;
 // ---------- the files of the app fit together
-{ const html = rd('index.html'), sw = rd('sw.js'), list = [...sw.match(/F = \[([\s\S]*?)\]/)[1].matchAll(/'([^']+)'/g)].map(m => m[1]), used = [...html.matchAll(/(?:src|href)="([^"#]+)"/g)].map(m => m[1]).filter(f => !/^https?:/.test(f)).concat([...rd('style.css').matchAll(/url\(([^)]+)\)/g)].map(m => m[1]), 'worker.js', 'data/sample.json');
+{ const html = rd('index.html'), sw = rd('sw.js'), list = [...sw.match(/F = \[([\s\S]*?)\]/)[1].matchAll(/'([^']+)'/g)].map(m => m[1]), used = [...html.matchAll(/(?:src|href)="([^"#]+)"/g)].map(m => m[1]).filter(f => !/^https?:/.test(f)).map(f => f.split('?')[0]).concat([...rd('style.css').matchAll(/url\(([^)]+)\)/g)].map(m => m[1]), 'worker.js', 'data/sample.json');
   for (const f of used) { assert(fs.existsSync(path.join(R, f)), 'missing ' + f); assert(list.includes(f), f + ' is not kept offline: add it to sw.js'); n++; } for (const f of list) assert(f === './' || fs.existsSync(path.join(R, f)), 'sw.js names a file that does not exist: ' + f);
   assert.equal(sw.match(/pine-pocket-(\d+)/)[1], rd('app/core.js').match(/VERSION = (\d+)/)[1], 'VERSION in app/core.js and the number in sw.js differ');
+  for (const m of html.matchAll(/(?:src|href)="([^"]+\.(?:js|css))(\?v=\d+)?"/g)) { assert.equal(m[2], '?v=' + sw.match(/pine-pocket-(\d+)/)[1], m[1] + ' in index.html needs the current version behind its name'); n++; }
   const ids = new Set([...html.matchAll(/ id="([^"]+)"/g)].map(m => m[1])), code = fs.readdirSync(path.join(R, 'app')).map(f => rd('app/' + f)).join('\n'); for (const m of code.matchAll(/\$\('([\w-]+)'\)/g)) { assert(ids.has(m[1]) || code.includes(`id: '${m[1]}'`), 'no element with id ' + m[1]); n++; }
   for (const f of ['pocket/addon.json', 'manifest.webmanifest', 'market-data/open.json', ...JSON.parse(rd('pocket/addon.json')).assets]) { JSON.parse(rd(f)); n++; } }
 // ---------- heat: the fast way gives the same as the plain way, and the last candle can change by itself

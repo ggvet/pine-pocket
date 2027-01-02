@@ -38,7 +38,7 @@ Describe what the app shows. Do not present it as a forecast or as financial adv
 ## Change the code
 
 1. Scripts in `index.html` are classic scripts that share one scope, in the order listed there. A new file goes into `index.html` and into the list in `sw.js`.
-2. After any change to a file of the app, raise the number in `sw.js` and `VERSION` in `app/core.js` to the same value.
+2. After any change to a file of the app, set the same higher number in `sw.js`, in `VERSION` in `app/core.js`, and behind the file names in `index.html` (`?v=28`).
 3. Text from outside is only ever put in as text (`textContent`), never as HTML. Links must start with `https://`.
 4. Colours come from the variables at the top of `style.css`. Meaning is never carried by colour alone.
 5. Calculations use closed candles and values on the day they were published. Nothing may look ahead.

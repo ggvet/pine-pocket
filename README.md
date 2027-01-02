@@ -32,7 +32,7 @@ Your scripts, drawings and layouts are stored in that browser only. Clearing its
 1. Press **Fork** on GitHub.
 2. In your copy: **Settings > Pages > Deploy from a branch > main > / (root) > Save**. After a minute or two it is at `https://YOUR-NAME.github.io/pine-pocket/`.
 3. Open **Actions** and press the button that allows workflows. GitHub switches them off in new copies.
-4. Open **Actions > Market data > Run workflow**. The first run reads years of history and can take over half an hour. After that it runs by itself every day. GitHub may pause it if the repository sees no activity for 60 days: run it once by hand to start it again.
+4. Open **Actions > Market data > Run workflow**. The first run reads years of history and takes about a quarter of an hour. After that it runs by itself every day. GitHub may pause it if the repository sees no activity for 60 days: run it once by hand to start it again.
 
 No keys are needed. To try it on your computer:
 
@@ -67,7 +67,7 @@ Plain HTML, CSS and JavaScript, without a framework or a build step.
 | `alerts/` | The Telegram program |
 | `tests/` | Checks with damaged and hostile data, without network |
 
-After changing a file of the app, raise the number in `sw.js` and `VERSION` in `app/core.js`. Otherwise devices keep the old version. Instructions for coding agents are in [AGENTS.md](AGENTS.md).
+After changing a file of the app, raise the version number in three places: `sw.js`, `VERSION` in `app/core.js`, and behind the file names in `index.html`. Otherwise devices keep the old version. The tests tell you if one is missing. Instructions for coding agents are in [AGENTS.md](AGENTS.md).
 
 ## Privacy and safety
 

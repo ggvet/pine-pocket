@@ -1,7 +1,7 @@
 // Helpers, storage on the device, and the state of the app.
 const $ = id => document.getElementById(id), LC = LightweightCharts;
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.filter(k => k !== null && k !== undefined)); return e; };
-const VERSION = 27; // the same number as in sw.js
+const VERSION = 28; // the same number as in sw.js and behind the files in index.html
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const TFS = [['1','1m'],['5','5m'],['15','15m'],['30','30m'],['60','1h'],['240','4h'],['D','1D'],['W','1W'],['M','1M']];
 const tfMs = t => ({D: 864e5, W: 6048e5, M: 2592e6})[t] || t * 6e4;
